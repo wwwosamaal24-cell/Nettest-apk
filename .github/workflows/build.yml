@@ -5,52 +5,53 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
-          channel: 'stable'
-          cache: false
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
 
-      - name: Create Flutter Project
+      - name: Create Flutter project
         run: |
-          flutter create --org com.abualbaraa.nettest --project-name net_test app
+          flutter create --platforms=android --org com.abualbaraa.nettest --project-name net_test app
+          rm -rf app/test
           mkdir -p app/assets
 
       - name: Write pubspec.yaml
         run: |
           cat > app/pubspec.yaml << 'EOF'
           name: net_test
-          description: نت تست - تطبيق قياس السرعة والأعطال والخريطة من تطوير أبو البراء
+          description: نت تست - قياس سرعة الإنترنت وجودة الاتصال
           publish_to: 'none'
-          version: 2.0.0+1
+          version: 3.0.0+1
 
           environment:
-            sdk: '>=3.3.0 <4.0.0'
+            sdk: '>=3.10.0 <4.0.0'
 
           dependencies:
             flutter:
               sdk: flutter
             webview_flutter: ^4.10.0
-
-          dev_dependencies:
-            flutter_test:
-              sdk: flutter
-            flutter_lints: ^4.0.0
+            share_plus: ^13.3.1
 
           flutter:
             uses-material-design: true
@@ -60,11 +61,13 @@ jobs:
 
       - name: Write main.dart
         run: |
-          mkdir -p app/lib
           cat > app/lib/main.dart << 'EOF'
           import 'package:flutter/material.dart';
           import 'package:flutter/services.dart';
+          import 'package:share_plus/share_plus.dart';
           import 'package:webview_flutter/webview_flutter.dart';
+
+          const _background = Color(0xFF05070F);
 
           void main() {
             WidgetsFlutterBinding.ensureInitialized();
@@ -72,7 +75,7 @@ jobs:
               const SystemUiOverlayStyle(
                 statusBarColor: Colors.transparent,
                 statusBarIconBrightness: Brightness.light,
-                systemNavigationBarColor: Color(0xFF05070F),
+                systemNavigationBarColor: _background,
                 systemNavigationBarIconBrightness: Brightness.light,
               ),
             );
@@ -87,22 +90,20 @@ jobs:
               return MaterialApp(
                 title: 'نت تست',
                 debugShowCheckedModeBanner: false,
-                theme: ThemeData.dark().copyWith(
-                  scaffoldBackgroundColor: const Color(0xFF05070F),
-                ),
-                home: const NetTestWebView(),
+                theme: ThemeData.dark().copyWith(scaffoldBackgroundColor: _background),
+                home: const HomePage(),
               );
             }
           }
 
-          class NetTestWebView extends StatefulWidget {
-            const NetTestWebView({super.key});
+          class HomePage extends StatefulWidget {
+            const HomePage({super.key});
 
             @override
-            State<NetTestWebView> createState() => _NetTestWebViewState();
+            State<HomePage> createState() => _HomePageState();
           }
 
-          class _NetTestWebViewState extends State<NetTestWebView> {
+          class _HomePageState extends State<HomePage> {
             late final WebViewController _controller;
 
             @override
@@ -110,1715 +111,744 @@ jobs:
               super.initState();
               _controller = WebViewController()
                 ..setJavaScriptMode(JavaScriptMode.unrestricted)
-                ..setBackgroundColor(const Color(0xFF05070F))
+                ..setBackgroundColor(_background)
+                ..addJavaScriptChannel(
+                  'NetTestNative',
+                  onMessageReceived: (message) {
+                    SharePlus.instance.share(ShareParams(text: message.message));
+                  },
+                )
                 ..setNavigationDelegate(
                   NavigationDelegate(
-                    onWebResourceError: (error) {
-                      debugPrint('WebView error: ${error.description}');
-                    },
+                    // The app is a single local page; never navigate away from it.
+                    onNavigationRequest: (request) => request.url.startsWith('file:')
+                        ? NavigationDecision.navigate
+                        : NavigationDecision.prevent,
                   ),
                 )
                 ..loadFlutterAsset('assets/index.html');
+            }
+
+            Future<void> _onBack() async {
+              var handled = false;
+              try {
+                final result = await _controller.runJavaScriptReturningResult(
+                  'window.handleBack()',
+                );
+                handled = result.toString() == 'true';
+              } catch (error) {
+                debugPrint('Back handling failed: $error');
+              }
+              if (!handled) await SystemNavigator.pop();
             }
 
             @override
             Widget build(BuildContext context) {
               return PopScope(
                 canPop: false,
-                onPopInvokedWithResult: (didPop, result) async {
-                  if (didPop) return;
-                  if (await _controller.canGoBack()) {
-                    await _controller.goBack();
-                  } else {
-                    SystemNavigator.pop();
-                  }
+                onPopInvokedWithResult: (didPop, result) {
+                  if (!didPop) _onBack();
                 },
-                child: WebViewWidget(controller: _controller),
+                child: Scaffold(
+                  body: SafeArea(child: WebViewWidget(controller: _controller)),
+                ),
               );
             }
           }
           EOF
 
-      - name: Configure Android Manifest
+      - name: Configure Android manifest and icon
         run: |
-          MANIFEST="app/android/app/src/main/AndroidManifest.xml"
-          cat > "$MANIFEST" << 'EOF'
+          cat > app/android/app/src/main/AndroidManifest.xml << 'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-
               <application
                   android:label="نت تست"
                   android:name="${applicationName}"
-                  android:icon="@mipmap/ic_launcher"
-                  android:usesCleartextTraffic="true">
+                  android:icon="@mipmap/ic_launcher">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
                       android:launchMode="singleTop"
+                      android:taskAffinity=""
                       android:theme="@style/LaunchTheme"
                       android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
                       android:hardwareAccelerated="true"
                       android:windowSoftInputMode="adjustResize">
                       <meta-data
-                        android:name="io.flutter.embedding.android.NormalTheme"
-                        android:resource="@style/NormalTheme"
-                        />
+                          android:name="io.flutter.embedding.android.NormalTheme"
+                          android:resource="@style/NormalTheme"/>
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
-                  <meta-data
-                    android:name="flutterEmbedding"
-                    android:value="2" />
+                  <meta-data android:name="flutterEmbedding" android:value="2"/>
               </application>
           </manifest>
           EOF
+          mkdir -p app/android/app/src/main/res/drawable app/android/app/src/main/res/values app/android/app/src/main/res/mipmap-anydpi-v26
+          cat > app/android/app/src/main/res/drawable/ic_fg.xml << 'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M36,70 A25,25 0 1,1 72,70" android:strokeColor="#2DD4BF" android:strokeWidth="7" android:strokeLineCap="round"/>
+              <path android:pathData="M54,54 L66,42" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"/>
+              <path android:pathData="M54,49 a5,5 0 1,0 0.1,0 z" android:fillColor="#14C9EB"/>
+          </vector>
+          EOF
+          cat > app/android/app/src/main/res/values/ic_colors.xml << 'EOF'
+          <resources>
+              <color name="ic_bg">#0B1228</color>
+          </resources>
+          EOF
+          cat > app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg"/>
+              <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
+          EOF
 
-      - name: Write Glassmorphic index.html
+      - name: Write index.html
         run: |
           cat > app/assets/index.html << 'HTMLEOF'
           <!DOCTYPE html>
           <html lang="ar" dir="rtl">
           <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-            <title>نت تست — Net Test</title>
-            <style>
-              :root {
-                --bg: #05070f;
-                --glass: rgba(255, 255, 255, 0.07);
-                --glass-strong: rgba(255, 255, 255, 0.12);
-                --glass-border: rgba(255, 255, 255, 0.16);
-                --glass-highlight: rgba(255, 255, 255, 0.28);
-                --cyan: #14c9eb;
-                --emerald: #2dd4bf;
-                --green: #34d399;
-                --purple: #a855f7;
-                --yellow: #facc15;
-                --rose: #fb7185;
-                --text: #f8fafc;
-                --muted: #94a3b8;
-              }
-
-              * {
-                box-sizing: border-box;
-                -webkit-tap-highlight-color: transparent;
-                user-select: none;
-                -webkit-user-select: none;
-              }
-
-              html, body {
-                margin: 0;
-                padding: 0;
-                background: var(--bg);
-                color: var(--text);
-                font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Tajawal', 'Cairo', Tahoma, sans-serif;
-                min-height: 100vh;
-                overflow-x: hidden;
-              }
-
-              /* Liquid Glass iOS Animated Background */
-              .bg-aurora {
-                position: fixed;
-                inset: 0;
-                z-index: 0;
-                overflow: hidden;
-                background: radial-gradient(circle at 50% 0%, #0d1428 0%, #05070f 65%, #020308 100%);
-              }
-              .blob {
-                position: absolute;
-                border-radius: 50%;
-                filter: blur(75px);
-                opacity: 0.38;
-                animation: floatBlob 14s ease-in-out infinite alternate;
-              }
-              .blob-1 {
-                width: 280px; height: 280px;
-                background: #0ea5e9;
-                top: -60px; right: -50px;
-              }
-              .blob-2 {
-                width: 260px; height: 260px;
-                background: #10b981;
-                bottom: 12%; left: -70px;
-                animation-delay: -4s;
-              }
-              .blob-3 {
-                width: 240px; height: 240px;
-                background: #8b5cf6;
-                top: 42%; right: -60px;
-                animation-delay: -8s;
-              }
-              @keyframes floatBlob {
-                0% { transform: translate(0, 0) scale(1); }
-                100% { transform: translate(-22px, 26px) scale(1.14); }
-              }
-
-              .app-shell {
-                position: relative;
-                z-index: 1;
-                max-width: 448px;
-                margin: 0 auto;
-                min-height: 100dvh;
-                display: flex;
-                flex-direction: column;
-                padding-bottom: 86px;
-              }
-
-              /* Liquid Glass Reusable */
-              .glass {
-                background: linear-gradient(145deg, rgba(255,255,255,0.11) 0%, rgba(255,255,255,0.035) 55%, rgba(255,255,255,0.06) 100%);
-                backdrop-filter: blur(26px) saturate(180%);
-                -webkit-backdrop-filter: blur(26px) saturate(180%);
-                border: 1px solid var(--glass-border);
-                box-shadow:
-                  inset 0 1px 1px rgba(255,255,255,0.28),
-                  inset 0 -1px 1px rgba(255,255,255,0.04),
-                  0 10px 30px rgba(0,0,0,0.38);
-              }
-
-              .glass-pill {
-                background: linear-gradient(135deg, rgba(255,255,255,0.14), rgba(255,255,255,0.04));
-                backdrop-filter: blur(20px) saturate(170%);
-                -webkit-backdrop-filter: blur(20px) saturate(170%);
-                border: 1px solid rgba(255,255,255,0.18);
-                box-shadow: inset 0 1px 1px rgba(255,255,255,0.3), 0 4px 16px rgba(0,0,0,0.25);
-              }
-
-              /* Header */
-              header {
-                position: sticky;
-                top: 0;
-                z-index: 30;
-                height: 58px;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                padding: 0 14px;
-                background: linear-gradient(180deg, rgba(5,7,15,0.82) 0%, rgba(5,7,15,0.35) 100%);
-                backdrop-filter: blur(22px);
-                -webkit-backdrop-filter: blur(22px);
-                border-bottom: 1px solid rgba(255,255,255,0.06);
-              }
-              .icon-btn {
-                width: 42px;
-                height: 42px;
-                border-radius: 50%;
-                border: 1px solid rgba(255,255,255,0.12);
-                background: rgba(255,255,255,0.05);
-                backdrop-filter: blur(12px);
-                color: #fff;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                cursor: pointer;
-                transition: transform 0.16s ease, background 0.2s ease;
-              }
-              .icon-btn:active {
-                transform: scale(0.92);
-                background: rgba(255,255,255,0.14);
-              }
-              .brand-center {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-              }
-              .brand-title {
-                font-size: 17px;
-                font-weight: 800;
-                letter-spacing: 0.03em;
-                color: #e2e8f0;
-                text-shadow: 0 1px 10px rgba(255,255,255,0.18);
-              }
-              .brand-sub {
-                font-size: 10px;
-                color: #2dd4bf;
-                font-weight: 700;
-              }
-
-              /* Main Views */
-              main {
-                flex: 1;
-                display: flex;
-                flex-direction: column;
-                padding: 10px 14px 16px;
-              }
-              .tab-view {
-                display: none;
-                flex-direction: column;
-                gap: 14px;
-                animation: fadeView 0.25s ease;
-              }
-              .tab-view.active {
-                display: flex;
-              }
-              @keyframes fadeView {
-                from { opacity: 0; transform: translateY(8px); }
-                to { opacity: 1; transform: translateY(0); }
-              }
-
-              /* Speed Idle Screen (Matches Screenshot + Glass) */
-              .status-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                padding: 4px 2px;
-              }
-              .status-pill {
-                display: inline-flex;
-                align-items: center;
-                gap: 7px;
-                padding: 6px 13px;
-                border-radius: 999px;
-                font-size: 12px;
-                font-weight: 700;
-                color: #34d399;
-              }
-              .dot-green {
-                width: 8px;
-                height: 8px;
-                border-radius: 50%;
-                background: #34d399;
-                box-shadow: 0 0 10px #34d399;
-              }
-
-              /* Center Start Ring */
-              .idle-center {
-                flex: 1;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                padding: 26px 0 18px;
-              }
-              .start-ring-wrap {
-                position: relative;
-                width: 246px;
-                height: 246px;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                cursor: pointer;
-                transition: transform 0.18s ease;
-              }
-              .start-ring-wrap:active {
-                transform: scale(0.94);
-              }
-              .ring-aura {
-                position: absolute;
-                inset: -18px;
-                border-radius: 50%;
-                background: radial-gradient(circle, rgba(45,212,191,0.22) 0%, rgba(20,201,235,0.08) 45%, transparent 72%);
-                filter: blur(12px);
-                animation: breathe 3.2s ease-in-out infinite;
-              }
-              @keyframes breathe {
-                0%, 100% { transform: scale(0.96); opacity: 0.65; }
-                50% { transform: scale(1.08); opacity: 1; }
-              }
-              .ring-glass-base {
-                position: absolute;
-                inset: 0;
-                border-radius: 50%;
-                background: linear-gradient(145deg, rgba(255,255,255,0.13) 0%, rgba(255,255,255,0.02) 55%, rgba(45,212,191,0.08) 100%);
-                backdrop-filter: blur(24px) saturate(190%);
-                -webkit-backdrop-filter: blur(24px) saturate(190%);
-                border: 1.5px solid rgba(255,255,255,0.22);
-                box-shadow:
-                  inset 0 2px 6px rgba(255,255,255,0.35),
-                  inset 0 -4px 12px rgba(0,0,0,0.35),
-                  0 0 34px rgba(45,212,191,0.28),
-                  0 0 0 1.5px rgba(45,212,191,0.55);
-              }
-              .ring-inner-green {
-                position: absolute;
-                inset: 14px;
-                border-radius: 50%;
-                border: 2.5px solid rgba(45,212,191,0.85);
-                box-shadow:
-                  inset 0 0 22px rgba(45,212,191,0.26),
-                  0 0 18px rgba(45,212,191,0.35);
-              }
-              .ring-pulse-wave {
-                position: absolute;
-                inset: -4px;
-                border-radius: 50%;
-                border: 2px solid rgba(45,212,191,0.5);
-                animation: pulseWave 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-              }
-              @keyframes pulseWave {
-                0% { transform: scale(0.96); opacity: 0.75; }
-                75% { transform: scale(1.14); opacity: 0; }
-                100% { transform: scale(1.14); opacity: 0; }
-              }
-              .start-text {
-                position: relative;
-                z-index: 2;
-                font-size: 50px;
-                font-weight: 800;
-                color: #ffffff;
-                text-shadow: 0 2px 18px rgba(45,212,191,0.35);
-                letter-spacing: -0.01em;
-              }
-              .connected-caption {
-                margin-top: 26px;
-                font-size: 14px;
-                font-weight: 700;
-                color: #34d399;
-                letter-spacing: 0.01em;
-              }
-              .hint-caption {
-                margin-top: 6px;
-                font-size: 11px;
-                color: var(--muted);
-              }
-
-              /* Bottom ISP Glass Card (Like Screenshot) */
-              .isp-sheet {
-                border-radius: 26px;
-                padding: 10px 18px 16px;
-                cursor: pointer;
-                transition: transform 0.18s ease;
-              }
-              .isp-sheet:active {
-                transform: scale(0.985);
-              }
-              .sheet-handle {
-                width: 42px;
-                height: 4px;
-                border-radius: 99px;
-                background: rgba(255,255,255,0.28);
-                margin: 0 auto 12px;
-              }
-              .isp-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 12px;
-              }
-              .isp-name {
-                font-size: 16px;
-                font-weight: 700;
-                color: #fff;
-                direction: ltr;
-                text-align: right;
-              }
-              .isp-device {
-                font-size: 13px;
-                color: #94a3b8;
-                margin-top: 3px;
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                justify-content: flex-end;
-              }
-              .wifi-circle {
-                width: 44px;
-                height: 44px;
-                border-radius: 50%;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                flex-shrink: 0;
-                color: #cbd5e1;
-              }
-
-              /* Running View */
-              .running-view {
-                display: none;
-                flex-direction: column;
-                gap: 12px;
-              }
-              .running-view.active {
-                display: flex;
-              }
-              .run-top {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-              }
-              .phase-badge {
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
-                padding: 7px 14px;
-                border-radius: 99px;
-                font-size: 12px;
-                font-weight: 800;
-                color: var(--cyan);
-                background: rgba(20,201,235,0.14);
-                border: 1px solid rgba(20,201,235,0.3);
-              }
-              .two-cards {
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 10px;
-              }
-              .metric-card {
-                border-radius: 22px;
-                padding: 14px;
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-              }
-              .metric-head {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                font-size: 12px;
-                font-weight: 700;
-                color: var(--muted);
-              }
-              .metric-val-row {
-                display: flex;
-                align-items: baseline;
-                justify-content: space-between;
-              }
-              .metric-num {
-                font-size: 27px;
-                font-weight: 900;
-                font-variant-numeric: tabular-nums;
-                color: #fff;
-              }
-              .gauge-box {
-                position: relative;
-                width: 276px;
-                height: 276px;
-                margin: 2px auto;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-              }
-              .gauge-center {
-                position: absolute;
-                inset: 0;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                padding-top: 14px;
-                pointer-events: none;
-              }
-              .gauge-big {
-                font-size: 52px;
-                font-weight: 900;
-                font-variant-numeric: tabular-nums;
-                line-height: 1;
-                color: #fff;
-              }
-              .gauge-unit {
-                font-size: 13px;
-                font-weight: 700;
-                color: var(--muted);
-                margin-top: 6px;
-              }
-              .gauge-chip {
-                margin-top: 14px;
-                padding: 4px 12px;
-                border-radius: 99px;
-                font-size: 11px;
-                font-weight: 700;
-                color: #cbd5e1;
-                background: rgba(255,255,255,0.07);
-                border: 1px solid rgba(255,255,255,0.1);
-              }
-              .ping-strip {
-                border-radius: 20px;
-                padding: 12px 14px;
-                display: flex;
-                align-items: center;
-                justify-content: space-around;
-                font-size: 12px;
-                font-variant-numeric: tabular-nums;
-              }
-              .chart-card {
-                border-radius: 22px;
-                padding: 12px;
-              }
-              .progress-track {
-                width: 100%;
-                height: 6px;
-                border-radius: 99px;
-                background: rgba(255,255,255,0.08);
-                overflow: hidden;
-                margin-top: 8px;
-              }
-              .progress-fill {
-                height: 100%;
-                width: 0%;
-                border-radius: 99px;
-                background: linear-gradient(90deg, #2dd4bf, #14c9eb, #a855f7);
-                transition: width 0.16s ease;
-              }
-              .stop-btn {
-                width: 100%;
-                height: 48px;
-                border-radius: 18px;
-                border: 1px solid rgba(251,113,133,0.4);
-                background: rgba(251,113,133,0.14);
-                color: #fecdd3;
-                font-weight: 800;
-                font-size: 14px;
-                cursor: pointer;
-              }
-
-              /* Result View */
-              .result-view {
-                display: none;
-                flex-direction: column;
-                gap: 12px;
-              }
-              .result-view.active {
-                display: flex;
-              }
-              .activities-grid {
-                display: grid;
-                grid-template-columns: repeat(4, 1fr);
-                gap: 8px;
-              }
-              .act-btn {
-                border-radius: 18px;
-                padding: 10px 4px;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                gap: 4px;
-                cursor: pointer;
-                color: #fff;
-                border: 1px solid rgba(255,255,255,0.12);
-                background: rgba(255,255,255,0.06);
-              }
-              .act-btn:active {
-                transform: scale(0.95);
-              }
-              .detail-glass {
-                border-radius: 18px;
-                padding: 14px;
-                font-size: 12px;
-                line-height: 1.6;
-                color: #cbd5e1;
-                display: none;
-              }
-              .detail-glass.show {
-                display: block;
-              }
-              .action-row {
-                display: flex;
-                gap: 10px;
-              }
-              .action-btn {
-                flex: 1;
-                height: 46px;
-                border-radius: 16px;
-                font-weight: 800;
-                font-size: 13px;
-                cursor: pointer;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                gap: 6px;
-              }
-
-              /* Map View */
-              .map-canvas {
-                position: relative;
-                height: 250px;
-                border-radius: 24px;
-                overflow: hidden;
-                background:
-                  radial-gradient(circle at 50% 50%, rgba(20,201,235,0.14), transparent 65%),
-                  linear-gradient(rgba(255,255,255,0.045) 1px, transparent 1px),
-                  linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px);
-                background-size: 100% 100%, 26px 26px, 26px 26px;
-              }
-              .map-node {
-                position: absolute;
-                transform: translate(-50%, -50%);
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                cursor: pointer;
-              }
-              .node-dot {
-                width: 12px;
-                height: 12px;
-                border-radius: 50%;
-                background: #14c9eb;
-                box-shadow: 0 0 14px #14c9eb;
-                border: 2px solid #fff;
-              }
-              .node-dot.active {
-                background: #34d399;
-                box-shadow: 0 0 18px #34d399;
-                transform: scale(1.25);
-              }
-              .node-label {
-                font-size: 9px;
-                font-weight: 700;
-                color: #e2e8f0;
-                margin-top: 3px;
-                background: rgba(5,7,15,0.65);
-                padding: 1px 5px;
-                border-radius: 6px;
-                white-space: nowrap;
-              }
-
-              /* Downdetector View */
-              .service-row {
-                border-radius: 18px;
-                padding: 12px 14px;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-              }
-              .service-status {
-                padding: 4px 10px;
-                border-radius: 99px;
-                font-size: 11px;
-                font-weight: 800;
-              }
-              .st-ok {
-                background: rgba(52,211,153,0.16);
-                color: #34d399;
-                border: 1px solid rgba(52,211,153,0.35);
-              }
-              .st-warn {
-                background: rgba(250,204,21,0.16);
-                color: #facc15;
-                border: 1px solid rgba(250,204,21,0.35);
-              }
-              .st-down {
-                background: rgba(251,113,133,0.18);
-                color: #fb7185;
-                border: 1px solid rgba(251,113,133,0.35);
-              }
-
-              /* Video Test View */
-              .video-preview {
-                height: 190px;
-                border-radius: 24px;
-                position: relative;
-                overflow: hidden;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                gap: 10px;
-                background: linear-gradient(135deg, rgba(20,201,235,0.18), rgba(168,85,247,0.18), rgba(45,212,191,0.14));
-              }
-              .quality-bars {
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 10px;
-              }
-              .q-card {
-                border-radius: 18px;
-                padding: 12px;
-                display: flex;
-                flex-direction: column;
-                gap: 4px;
-              }
-
-              /* History & Settings */
-              .section-title {
-                font-size: 15px;
-                font-weight: 800;
-                color: #fff;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-              }
-              .btn-sm {
-                padding: 6px 12px;
-                border-radius: 10px;
-                font-size: 11px;
-                font-weight: 700;
-                cursor: pointer;
-                border: 1px solid rgba(255,255,255,0.14);
-                background: rgba(255,255,255,0.06);
-                color: #e2e8f0;
-              }
-              .seg-group {
-                display: grid;
-                grid-template-columns: repeat(2, 1fr);
-                gap: 8px;
-              }
-              .seg-btn {
-                height: 40px;
-                border-radius: 13px;
-                font-size: 12px;
-                font-weight: 800;
-                border: 1px solid rgba(255,255,255,0.1);
-                background: rgba(255,255,255,0.04);
-                color: #94a3b8;
-                cursor: pointer;
-              }
-              .seg-btn.active {
-                border-color: rgba(20,201,235,0.6);
-                background: rgba(20,201,235,0.16);
-                color: #14c9eb;
-              }
-
-              /* Bottom Navigation Bar (Exact 4 Tabs like Screenshot) */
-              .bottom-nav {
-                position: fixed;
-                bottom: 0;
-                left: 0;
-                right: 0;
-                z-index: 40;
-                padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
-                background: linear-gradient(180deg, rgba(5,7,15,0.55) 0%, rgba(5,7,15,0.92) 100%);
-                backdrop-filter: blur(26px) saturate(180%);
-                -webkit-backdrop-filter: blur(26px) saturate(180%);
-                border-top: 1px solid rgba(255,255,255,0.08);
-              }
-              .nav-inner {
-                max-width: 424px;
-                margin: 0 auto;
-                display: grid;
-                grid-template-columns: repeat(4, 1fr);
-                gap: 4px;
-              }
-              .nav-item {
-                border: none;
-                background: transparent;
-                color: #7c89a6;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                gap: 4px;
-                padding: 7px 4px;
-                border-radius: 16px;
-                font-size: 10px;
-                font-weight: 700;
-                cursor: pointer;
-                transition: all 0.2s ease;
-              }
-              .nav-item.active {
-                color: #ffffff;
-                background: linear-gradient(145deg, rgba(255,255,255,0.14), rgba(255,255,255,0.04));
-                border: 1px solid rgba(255,255,255,0.14);
-                box-shadow: inset 0 1px 1px rgba(255,255,255,0.25);
-              }
-              .nav-item svg {
-                width: 21px;
-                height: 21px;
-              }
-
-              /* Drawer */
-              .drawer-overlay {
-                position: fixed;
-                inset: 0;
-                z-index: 60;
-                display: none;
-              }
-              .drawer-overlay.open {
-                display: block;
-              }
-              .drawer-backdrop {
-                position: absolute;
-                inset: 0;
-                background: rgba(0,0,0,0.6);
-                backdrop-filter: blur(6px);
-              }
-              .drawer-panel {
-                position: absolute;
-                top: 0;
-                right: 0;
-                bottom: 0;
-                width: 278px;
-                padding: 20px 16px;
-                display: flex;
-                flex-direction: column;
-                gap: 10px;
-                background: linear-gradient(160deg, rgba(16,22,42,0.92), rgba(8,11,22,0.96));
-                backdrop-filter: blur(30px) saturate(180%);
-                border-left: 1px solid rgba(255,255,255,0.14);
-              }
-              .drawer-item {
-                width: 100%;
-                text-align: right;
-                padding: 12px 14px;
-                border-radius: 15px;
-                border: 1px solid rgba(255,255,255,0.08);
-                background: rgba(255,255,255,0.045);
-                color: #f8fafc;
-                font-size: 13px;
-                font-weight: 700;
-                cursor: pointer;
-                display: flex;
-                align-items: center;
-                gap: 10px;
-              }
-            </style>
+          <meta charset="UTF-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+          <title>نت تست</title>
+          <style>
+          :root{--bg:#05070f;--line:rgba(255,255,255,.14);--cyan:#14c9eb;--teal:#2dd4bf;--green:#34d399;--purple:#a855f7;--yellow:#facc15;--rose:#fb7185;--text:#f8fafc;--muted:#94a3b8}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+          input{user-select:text}
+          body{margin:0;background:radial-gradient(circle at 50% 0,#10193a,#05070f 60%) fixed var(--bg);color:var(--text);font-family:system-ui,'Noto Sans Arabic',sans-serif;min-height:100vh}
+          button,input{font-family:inherit}
+          button{cursor:pointer;color:inherit}
+          button:active{transform:scale(.96)}
+          .shell{max-width:460px;margin:0 auto;padding:0 14px 92px}
+          header{display:flex;align-items:center;justify-content:space-between;height:58px;position:sticky;top:0;z-index:5;background:rgba(5,7,15,.88)}
+          .title{text-align:center;font-weight:800;font-size:17px}
+          .title small{display:block;color:var(--teal);font-size:10px}
+          .icon{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:rgba(255,255,255,.06);font-size:17px}
+          .glass{background:linear-gradient(145deg,rgba(255,255,255,.1),rgba(255,255,255,.035));border:1px solid var(--line);border-radius:20px;padding:14px;box-shadow:inset 0 1px 1px rgba(255,255,255,.2),0 8px 24px rgba(0,0,0,.35)}
+          .view{display:none;flex-direction:column;gap:12px;padding-top:8px}
+          .view.active{display:flex}
+          [hidden]{display:none!important}
+          .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+          .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+          .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+          .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+          .grid4 b{display:block}
+          .muted{color:var(--muted);font-size:12px;line-height:1.7}
+          .big{display:block;font-size:30px;font-weight:900;font-variant-numeric:tabular-nums;direction:ltr}
+          .mid{display:block;font-size:18px;font-weight:800;direction:ltr}
+          .btn{width:100%;min-height:46px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.08);font-weight:800;font-size:13px}
+          .btn.primary{background:rgba(20,201,235,.18);border-color:rgba(20,201,235,.5);color:var(--cyan)}
+          .btn.danger{background:rgba(251,113,133,.14);border-color:rgba(251,113,133,.4);color:var(--rose)}
+          .small{padding:7px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.07);font-size:12px;font-weight:700}
+          .go{width:220px;height:220px;border-radius:50%;margin:30px auto 14px;display:block;font-size:46px;font-weight:900;border:3px solid var(--teal);background:radial-gradient(circle,rgba(45,212,191,.18),transparent 70%);box-shadow:0 0 40px rgba(45,212,191,.35),inset 0 0 30px rgba(45,212,191,.25);animation:breathe 3s ease-in-out infinite}
+          @keyframes breathe{50%{box-shadow:0 0 60px rgba(45,212,191,.55),inset 0 0 30px rgba(45,212,191,.35)}}
+          .center{text-align:center}
+          .gauge{position:relative;width:250px;margin:0 auto}
+          .gauge svg{width:100%;display:block}
+          .gauge div{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+          .track{height:6px;border-radius:9px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:8px}
+          .fill{height:100%;width:0;background:linear-gradient(90deg,var(--teal),var(--cyan),var(--purple))}
+          .item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-size:13px;font-weight:700}
+          .list{display:flex;flex-direction:column;gap:8px}
+          .ok{color:var(--green)}.warn{color:var(--yellow)}.bad{color:var(--rose)}
+          .seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;margin:8px 0 14px}
+          .seg button{height:40px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font-weight:800}
+          .seg button.on{background:rgba(20,201,235,.18);border-color:var(--cyan);color:var(--cyan)}
+          input[type=url]{width:100%;height:44px;border-radius:12px;border:1px solid var(--line);background:#0b1020;color:#fff;padding:0 12px;direction:ltr}
+          nav{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px 12px 10px;background:rgba(5,7,15,.96);border-top:1px solid var(--line);z-index:10}
+          nav button{border:1px solid transparent;background:none;color:#7c89a6;border-radius:14px;padding:7px 2px;font-size:11px;font-weight:700}
+          nav button b{display:block;font-size:18px}
+          nav button.on{color:#fff;background:rgba(255,255,255,.1);border-color:var(--line)}
+          .toast{position:fixed;left:16px;right:16px;bottom:88px;padding:12px 14px;border-radius:14px;background:#1e293b;border:1px solid var(--line);font-size:13px;z-index:20;text-align:center}
+          canvas{width:100%;display:block}
+          </style>
           </head>
           <body>
-            <div class="bg-aurora">
-              <div class="blob blob-1"></div>
-              <div class="blob blob-2"></div>
-              <div class="blob blob-3"></div>
-            </div>
+          <div class="shell">
+          <header>
+            <button class="icon" data-go="settings" aria-label="الإعدادات">⚙</button>
+            <div class="title">نت تست<small>بواسطة أبو البراء</small></div>
+            <button class="icon" data-go="history" aria-label="السجل">🕒</button>
+          </header>
 
-            <div class="app-shell">
-              <!-- Header -->
-              <header>
-                <button class="icon-btn" id="btn-menu" aria-label="القائمة">
-                  <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
-                    <path d="M4 7h16M4 12h16M4 17h16"/>
-                  </svg>
-                </button>
-
-                <div class="brand-center">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2">
-                    <path stroke-linecap="round" d="M4.93 17a9 9 0 1114.14 0"/>
-                    <path stroke-linecap="round" d="M12 13l4-3.5"/>
-                    <circle cx="12" cy="13" r="1.3" fill="currentColor"/>
-                  </svg>
-                  <div style="display:flex;flex-direction:column;align-items:center;line-height:1.1">
-                    <span class="brand-title">نت تست</span>
-                    <span class="brand-sub">بواسطة أبو البراء</span>
-                  </div>
-                </div>
-
-                <button class="icon-btn" id="btn-top-history" aria-label="السجل">
-                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="9"/>
-                    <path stroke-linecap="round" d="M12 7v5l3 2"/>
-                  </svg>
-                </button>
-              </header>
-
-              <main>
-                <!-- 1. TAB SPEED -->
-                <section id="view-speed" class="tab-view active">
-                  <!-- Idle View -->
-                  <div id="speed-idle">
-                    <div class="status-row">
-                      <span class="status-pill glass-pill">
-                        <span class="dot-green"></span>
-                        <span id="net-status-label">أنت متصل بالإنترنت</span>
-                      </span>
-                      <button class="glass-pill" id="btn-unit-toggle" style="padding:6px 14px;border-radius:99px;color:#cbd5e1;font-size:12px;font-weight:800;cursor:pointer;">
-                        Mbps
-                      </button>
-                    </div>
-
-                    <div class="idle-center">
-                      <div class="start-ring-wrap" id="btn-start" role="button" aria-label="ابدأ">
-                        <div class="ring-aura"></div>
-                        <div class="ring-glass-base"></div>
-                        <div class="ring-inner-green"></div>
-                        <div class="ring-pulse-wave"></div>
-                        <span class="start-text">ابدأ</span>
-                      </div>
-                      <div class="connected-caption" id="idle-main-caption">أنت متصل بالإنترنت</div>
-                      <div class="hint-caption" id="idle-sub-hint">تنزيل 10ث · تحميل 10ث · اختيار خادم تلقائي</div>
-                    </div>
-
-                    <div class="isp-sheet glass" id="btn-isp-sheet">
-                      <div class="sheet-handle"></div>
-                      <div class="isp-row">
-                        <div class="wifi-circle glass-pill">
-                          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path stroke-linecap="round" d="M5 12.55a11 11 0 0114.08 0M1.42 9a16 16 0 0121.16 0M8.53 16.11a6 6 0 016.95 0"/>
-                            <circle cx="12" cy="19" r="1.1" fill="currentColor"/>
-                          </svg>
-                        </div>
-                        <div style="flex:1;text-align:right">
-                          <div class="isp-name" id="idle-isp-name">High Speed For Internet Services</div>
-                          <div class="isp-device">
-                            <span id="idle-device-name">Android Device</span>
-                            <span>•</span>
-                            <span id="idle-server-name" style="color:#2dd4bf">خادم تلقائي</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Running View -->
-                  <div id="speed-running" class="running-view">
-                    <div class="run-top">
-                      <span class="phase-badge">
-                        <span class="dot-green" style="background:#14c9eb;box-shadow:0 0 8px #14c9eb"></span>
-                        <span id="phase-text">فحص واختيار أسرع خادم...</span>
-                      </span>
-                      <span class="glass-pill" id="timer-badge" style="padding:6px 13px;border-radius:99px;font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;">
-                        10.0 ث
-                      </span>
-                    </div>
-
-                    <div class="two-cards">
-                      <div class="metric-card glass" id="run-dl-card" style="border-color:rgba(45,212,191,0.45)">
-                        <div class="metric-head">
-                          <span>تنزيل</span>
-                          <span style="color:#2dd4bf">↓</span>
-                        </div>
-                        <div class="metric-val-row">
-                          <span class="metric-num" id="run-dl-val">0.00</span>
-                          <span class="unit-lbl" style="font-size:11px;color:#94a3b8;font-weight:700">Mbps</span>
-                        </div>
-                      </div>
-                      <div class="metric-card glass" id="run-ul-card">
-                        <div class="metric-head">
-                          <span>تحميل</span>
-                          <span style="color:#a855f7">↑</span>
-                        </div>
-                        <div class="metric-val-row">
-                          <span class="metric-num" id="run-ul-val">0.00</span>
-                          <span class="unit-lbl" style="font-size:11px;color:#94a3b8;font-weight:700">Mbps</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="gauge-box">
-                      <svg viewBox="0 0 300 300" style="width:100%;height:100%;overflow:visible">
-                        <defs>
-                          <linearGradient id="gradDl" x1="0%" y1="100%" x2="100%" y2="0%">
-                            <stop offset="0%" stop-color="#0ea5e9"/>
-                            <stop offset="55%" stop-color="#14c9eb"/>
-                            <stop offset="100%" stop-color="#2dd4bf"/>
-                          </linearGradient>
-                          <linearGradient id="gradUl" x1="0%" y1="100%" x2="100%" y2="0%">
-                            <stop offset="0%" stop-color="#6366f1"/>
-                            <stop offset="60%" stop-color="#a855f7"/>
-                            <stop offset="100%" stop-color="#ec4899"/>
-                          </linearGradient>
-                        </defs>
-                        <path id="gauge-track" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="16" stroke-linecap="round"/>
-                        <path id="gauge-arc" fill="none" stroke="url(#gradDl)" stroke-width="16" stroke-linecap="round"/>
-                        <circle id="gauge-tip" cx="150" cy="150" r="7" fill="#fff" opacity="0"/>
-                      </svg>
-                      <div class="gauge-center">
-                        <span class="gauge-big" id="gauge-main-num">0.0</span>
-                        <span class="gauge-unit unit-lbl">Mbps</span>
-                        <div class="gauge-chip">
-                          <span id="run-bytes">0.0 MB</span> | <span id="run-pct">0%</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="ping-strip glass">
-                      <div><span style="color:#facc15">⇄</span> <span style="color:#94a3b8">بينج</span> <b id="run-ping-idle">--</b></div>
-                      <div><span style="color:#2dd4bf">↓</span> <b id="run-ping-dl">--</b></div>
-                      <div><span style="color:#a855f7">↑</span> <b id="run-ping-ul">--</b></div>
-                      <div><span style="color:#94a3b8">توتر</span> <b id="run-jitter">--</b></div>
-                    </div>
-
-                    <div class="chart-card glass">
-                      <svg id="run-chart-svg" viewBox="0 0 420 96" style="width:100%;height:88px" preserveAspectRatio="none"></svg>
-                      <div class="progress-track">
-                        <div class="progress-fill" id="run-overall-bar"></div>
-                      </div>
-                    </div>
-
-                    <button class="stop-btn" id="btn-stop">إيقاف الاختبار</button>
-                  </div>
-
-                  <!-- Result View -->
-                  <div id="speed-result" class="result-view">
-                    <div class="two-cards">
-                      <div class="metric-card glass">
-                        <div class="metric-head">
-                          <span>تنزيل</span>
-                          <span style="color:#2dd4bf">↓</span>
-                        </div>
-                        <div class="metric-num" id="res-download" style="font-size:36px">0.00</div>
-                        <div class="unit-lbl" style="font-size:11px;color:#94a3b8;font-weight:700">Mbps</div>
-                      </div>
-                      <div class="metric-card glass">
-                        <div class="metric-head">
-                          <span>تحميل</span>
-                          <span style="color:#a855f7">↑</span>
-                        </div>
-                        <div class="metric-num" id="res-upload" style="font-size:36px">0.00</div>
-                        <div class="unit-lbl" style="font-size:11px;color:#94a3b8;font-weight:700">Mbps</div>
-                      </div>
-                    </div>
-
-                    <div class="ping-strip glass" style="flex-wrap:wrap;gap:8px">
-                      <div><span style="color:#94a3b8">بينج</span> <span style="color:#facc15">⇄</span> <b id="res-ping-idle">0</b>ms</div>
-                      <div><span style="color:#2dd4bf">↓</span> <b id="res-ping-dl">0</b>ms</div>
-                      <div><span style="color:#a855f7">↑</span> <b id="res-ping-ul">0</b>ms</div>
-                      <div><span style="color:#94a3b8">توتر</span> <b id="res-jitter">0</b>ms</div>
-                    </div>
-
-                    <div class="activities-grid" id="res-activities-grid"></div>
-                    <div class="detail-glass glass" id="res-activity-detail"></div>
-
-                    <div class="action-row">
-                      <button class="action-btn glass-pill" id="btn-share-result" style="color:#14c9eb">مشاركة النتيجة</button>
-                      <button class="action-btn glass" id="btn-restart-result" style="color:#fff">إعادة الاختبار</button>
-                    </div>
-                  </div>
-                </section>
-
-                <!-- 2. TAB MAP (الخريطة) -->
-                <section id="view-map" class="tab-view">
-                  <div class="section-title">
-                    <span>خريطة الخوادم والشبكة</span>
-                    <span style="font-size:11px;color:#2dd4bf" id="map-user-coords">الموقع التلقائي</span>
-                  </div>
-
-                  <div class="map-canvas glass" id="map-canvas">
-                    <div class="map-node" style="top:44%;left:50%" data-srv="دمشق">
-                      <div class="node-dot active"></div>
-                      <div class="node-label">دمشق (أنت)</div>
-                    </div>
-                    <div class="map-node" style="top:52%;left:64%" data-srv="دبي">
-                      <div class="node-dot"></div>
-                      <div class="node-label">دبي</div>
-                    </div>
-                    <div class="map-node" style="top:56%;left:78%" data-srv="الرياض">
-                      <div class="node-dot"></div>
-                      <div class="node-label">الرياض</div>
-                    </div>
-                    <div class="map-node" style="top:36%;left:34%" data-srv="فرانكفورت">
-                      <div class="node-dot"></div>
-                      <div class="node-label">فرانكفورت</div>
-                    </div>
-                    <div class="map-node" style="top:28%;left:22%" data-srv="لندن">
-                      <div class="node-dot"></div>
-                      <div class="node-label">لندن</div>
-                    </div>
-                  </div>
-
-                  <div class="glass" style="border-radius:20px;padding:14px;display:flex;flex-direction:column;gap:10px">
-                    <div style="font-size:13px;font-weight:800">اختر خادم القياس الأقرب إليك</div>
-                    <div id="map-servers-list" style="display:flex;flex-direction:column;gap:8px"></div>
-                  </div>
-                </section>
-
-                <!-- 3. TAB DOWNDETECTOR -->
-                <section id="view-downdetector" class="tab-view">
-                  <div class="section-title">
-                    <span>Downdetector — حالة الأعطال</span>
-                    <button class="btn-sm" id="btn-probe-outages">فحص الآن</button>
-                  </div>
-
-                  <div class="glass" style="border-radius:20px;padding:14px;font-size:12px;color:#cbd5e1;line-height:1.6">
-                    حالة اتصالك الحالية: <b style="color:#34d399" id="dd-conn-status">مستقرة</b> — يقوم التطبيق بفحص استجابة الخدمات الرئيسية وبلاغات الانقطاع.
-                  </div>
-
-                  <div id="dd-services-list" style="display:flex;flex-direction:column;gap:9px"></div>
-
-                  <button class="action-btn glass-pill" id="btn-report-outage" style="color:#facc15">
-                    إرسال بلاغ انقطاع / بطء في الشبكة
-                  </button>
-                </section>
-
-                <!-- 4. TAB VIDEO -->
-                <section id="view-video" class="tab-view">
-                  <div class="section-title">
-                    <span>اختبار الفيديو والبث المباشر</span>
-                    <span style="font-size:11px;color:#a855f7">4K / 1080p</span>
-                  </div>
-
-                  <div class="video-preview glass">
-                    <div style="width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.22)">
-                      <svg width="28" height="28" viewBox="0 0 24 24" fill="#fff">
-                        <path d="M8 5v14l11-7z"/>
-                      </svg>
-                    </div>
-                    <div id="video-status-text" style="font-size:13px;font-weight:800">اضغط لبدء فحص جودة بث الفيديو</div>
-                    <div id="video-buffer-chip" class="glass-pill" style="padding:4px 12px;border-radius:99px;font-size:11px;color:#cbd5e1">
-                      التخزين المؤقت: -- ms
-                    </div>
-                  </div>
-
-                  <button class="action-btn glass-pill" id="btn-start-video-test" style="color:#14c9eb;height:48px">
-                    بدء اختبار الفيديو
-                  </button>
-
-                  <div class="quality-bars">
-                    <div class="q-card glass">
-                      <span style="font-size:11px;color:#94a3b8">أقصى دقة مدعومة</span>
-                      <b id="vid-max-res" style="font-size:20px;color:#2dd4bf">--</b>
-                    </div>
-                    <div class="q-card glass">
-                      <span style="font-size:11px;color:#94a3b8">زمن بدء التشغيل</span>
-                      <b id="vid-start-delay" style="font-size:20px;color:#14c9eb">--</b>
-                    </div>
-                    <div class="q-card glass">
-                      <span style="font-size:11px;color:#94a3b8">معدل الإطارات</span>
-                      <b id="vid-fps" style="font-size:20px;color:#a855f7">--</b>
-                    </div>
-                    <div class="q-card glass">
-                      <span style="font-size:11px;color:#94a3b8">التقطيع (Buffering)</span>
-                      <b id="vid-stalls" style="font-size:20px;color:#34d399">--</b>
-                    </div>
-                  </div>
-                </section>
-
-                <!-- 5. TAB HISTORY -->
-                <section id="view-history" class="tab-view">
-                  <div class="section-title">
-                    <span>سجل الاختبارات</span>
-                    <button class="btn-sm" id="btn-clear-history">مسح السجل</button>
-                  </div>
-                  <div id="history-list" style="display:flex;flex-direction:column;gap:10px"></div>
-                </section>
-
-                <!-- 6. TAB SETTINGS -->
-                <section id="view-settings" class="tab-view">
-                  <div class="section-title">
-                    <span>الإعدادات</span>
-                    <span style="font-size:11px;color:#2dd4bf">نت تست</span>
-                  </div>
-
-                  <div class="glass" style="border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:16px">
-                    <div>
-                      <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-bottom:8px">وحدة القياس</div>
-                      <div class="seg-group">
-                        <button class="seg-btn unit-opt active" data-unit="mbps">Mbps</button>
-                        <button class="seg-btn unit-opt" data-unit="mbs">MB/s</button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-bottom:8px">مدة الاختبار لكل اتجاه</div>
-                      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-                        <button class="seg-btn dur-opt" data-dur="5">5 ثوانٍ</button>
-                        <button class="seg-btn dur-opt active" data-dur="10">10 ثوانٍ</button>
-                        <button class="seg-btn dur-opt" data-dur="15">15 ثانية</button>
-                      </div>
-                    </div>
-
-                    <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:14px;font-size:12px;color:#cbd5e1;line-height:1.7">
-                      <div><b>اسم التطبيق:</b> نت تست</div>
-                      <div><b>المطور:</b> <span style="color:#2dd4bf;font-weight:800">أبو البراء</span></div>
-                      <div><b>الإصدار:</b> 2.0.0 Glass Edition</div>
-                    </div>
-                  </div>
-                </section>
-              </main>
-
-              <!-- Bottom Navigation (4 Tabs like Screenshot) -->
-              <nav class="bottom-nav">
-                <div class="nav-inner">
-                  <button class="nav-item" data-tab="view-map">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-6-5.3-6-10a6 6 0 1112 0c0 4.7-6 10-6 10z"/>
-                      <circle cx="12" cy="11" r="2"/>
-                    </svg>
-                    <span>الخريطة</span>
-                  </button>
-
-                  <button class="nav-item" data-tab="view-downdetector">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <circle cx="11" cy="11" r="7"/>
-                      <path stroke-linecap="round" d="M20 20l-3.5-3.5M11 8v4M11 14.5h.01"/>
-                    </svg>
-                    <span>Downdetector</span>
-                  </button>
-
-                  <button class="nav-item" data-tab="view-video">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M7 5l12 7-12 7V5z"/>
-                    </svg>
-                    <span>الفيديو</span>
-                  </button>
-
-                  <button class="nav-item active" data-tab="view-speed">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path stroke-linecap="round" d="M4.93 17a9 9 0 1114.14 0"/>
-                      <path stroke-linecap="round" d="M12 13l4-3.5"/>
-                      <circle cx="12" cy="13" r="1.2" fill="currentColor"/>
-                    </svg>
-                    <span>السرعة</span>
-                  </button>
-                </div>
-              </nav>
-
-              <!-- Drawer Menu -->
-              <div class="drawer-overlay" id="drawer-overlay">
-                <div class="drawer-backdrop" id="drawer-backdrop"></div>
-                <aside class="drawer-panel">
-                  <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.1)">
-                    <div>
-                      <div style="font-size:15px;font-weight:900">نت تست</div>
-                      <div style="font-size:11px;color:#2dd4bf;font-weight:700">المطور: أبو البراء</div>
-                    </div>
-                    <button class="icon-btn" id="btn-close-drawer">✕</button>
-                  </div>
-                  <button class="drawer-item" data-goto="view-speed">⚡ اختبار السرعة</button>
-                  <button class="drawer-item" data-goto="view-map">📍 الخريطة</button>
-                  <button class="drawer-item" data-goto="view-downdetector">⚠️ Downdetector</button>
-                  <button class="drawer-item" data-goto="view-video">🎬 اختبار الفيديو</button>
-                  <button class="drawer-item" data-goto="view-history">🕒 سجل الاختبارات</button>
-                  <button class="drawer-item" data-goto="view-settings">⚙️ الإعدادات</button>
-                  <div style="margin-top:auto;text-align:center;font-size:11px;color:#94a3b8;padding-top:12px">
-                    نت تست — تصميم زجاجي iOS<br>تطوير <b style="color:#fff">أبو البراء</b>
-                  </div>
-                </aside>
+          <section id="speed" class="view active">
+            <div id="idle" class="list">
+              <div class="row"><span id="online" class="small">…</span><button class="small" id="unitBtn">Mbps</button></div>
+              <button class="go" id="start">ابدأ</button>
+              <div class="center muted" id="hint"></div>
+              <div class="glass">
+                <div class="row"><b id="isp">جارٍ معرفة المزود…</b><button class="small" id="refreshInfo">تحديث</button></div>
+                <div class="muted" id="netDetails"></div>
               </div>
             </div>
 
-            <script>
-              (function () {
-                const $ = (id) => document.getElementById(id);
+            <div id="running" class="list" hidden>
+              <div class="row"><span class="small" id="phase"></span><span class="small" id="used">0 MB</span></div>
+              <div class="grid2">
+                <div class="glass"><span class="muted">↓ تنزيل</span><span class="big" id="runDl">--</span></div>
+                <div class="glass"><span class="muted">↑ رفع</span><span class="big" id="runUl">--</span></div>
+              </div>
+              <div class="gauge">
+                <svg viewBox="0 0 200 200">
+                  <path d="M43.4 156.6A80 80 0 1 1 156.6 156.6" fill="none" stroke="rgba(255,255,255,.09)" stroke-width="13" stroke-linecap="round" pathLength="100"/>
+                  <path id="arc" d="M43.4 156.6A80 80 0 1 1 156.6 156.6" fill="none" stroke="#14c9eb" stroke-width="13" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+                </svg>
+                <div><span class="big" id="live">0.00</span><span class="muted unit">Mbps</span></div>
+              </div>
+              <div class="glass grid2 center"><span>بينج: <b id="runPing">--</b> ms</span><span>توتر: <b id="runJit">--</b> ms</span></div>
+              <div class="glass"><canvas id="chart" width="600" height="130"></canvas><div class="track"><div class="fill" id="bar"></div></div></div>
+              <button class="btn danger" id="stop">إيقاف الاختبار</button>
+            </div>
 
-                const state = {
-                  unit: 'mbps',
-                  duration: 10,
-                  testing: false,
-                  chartPoints: [],
-                  history: [],
-                  selectedServer: 'خادم تلقائي (دمشق)',
-                  result: {
-                    downloadMbps: 0,
-                    uploadMbps: 0,
-                    pingIdle: 0,
-                    pingDl: 0,
-                    pingUl: 0,
-                    jitter: 0
-                  }
-                };
+            <div id="result" class="list" hidden>
+              <div class="grid2">
+                <div class="glass center"><span class="muted">↓ تنزيل</span><span class="big" id="resDl"></span><span class="muted unit">Mbps</span></div>
+                <div class="glass center"><span class="muted">↑ رفع</span><span class="big" id="resUl"></span><span class="muted unit">Mbps</span></div>
+              </div>
+              <div class="glass grid4">
+                <div><span class="muted">بينج</span><span class="mid" id="resPing"></span></div>
+                <div><span class="muted">توتر</span><span class="mid" id="resJit"></span></div>
+                <div><span class="muted">أثناء التنزيل</span><span class="mid" id="resPingDl"></span></div>
+                <div><span class="muted">أثناء الرفع</span><span class="mid" id="resPingUl"></span></div>
+              </div>
+              <div class="glass grid4" id="uses"></div>
+              <div class="glass muted" id="resMeta"></div>
+              <div class="grid2"><button class="btn primary" id="share">مشاركة</button><button class="btn" id="again">إعادة الاختبار</button></div>
+            </div>
+          </section>
 
-                const servers = [
-                  { name: 'دمشق - سوريا', ping: 14 },
-                  { name: 'دبي - الإمارات', ping: 36 },
-                  { name: 'الرياض - السعودية', ping: 42 },
-                  { name: 'فرانكفورت - ألمانيا', ping: 88 },
-                  { name: 'لندن - المملكة المتحدة', ping: 96 }
-                ];
+          <section id="map" class="view">
+            <div class="row"><b>زمن الاستجابة حول العالم</b><button class="small" id="probeRegions">قياس</button></div>
+            <div class="glass"><canvas id="world" width="600" height="320"></canvas></div>
+            <div class="list" id="regions"></div>
+            <div class="muted">قياس HTTP حقيقي إلى مراكز بيانات AWS، وهو أعلى عادةً من بينج ICMP. المواقع على الرسم تقريبية.</div>
+            <div class="glass">
+              <div class="row"><b>مراقب البينج المستمر</b><button class="small" id="monitorBtn">تشغيل</button></div>
+              <canvas id="monitor" width="600" height="130"></canvas>
+              <div class="muted" id="monitorStats">يكشف التقطع أثناء الألعاب والمكالمات.</div>
+            </div>
+          </section>
 
-                const ddServices = [
-                  { name: 'واتساب (WhatsApp)', status: 'ok', text: 'يعمل بشكل طبيعي' },
-                  { name: 'فيسبوك (Facebook)', status: 'ok', text: 'يعمل بشكل طبيعي' },
-                  { name: 'إنستغرام (Instagram)', status: 'ok', text: 'يعمل بشكل طبيعي' },
-                  { name: 'يوتيوب (YouTube)', status: 'ok', text: 'يعمل بشكل طبيعي' },
-                  { name: 'تيك توك (TikTok)', status: 'warn', text: 'بطء طفيف' },
-                  { name: 'تيليجرام (Telegram)', status: 'ok', text: 'يعمل بشكل طبيعي' }
-                ];
+          <section id="outages" class="view">
+            <div class="row"><b>فحص الوصول للخدمات</b><button class="small" id="probeServices">فحص الآن</button></div>
+            <div class="muted">يفحص إن كانت الخدمة تستجيب من اتصالك أنت. لا يعني الفشل وجود عطل عالمي، فقد يكون السبب الحجب أو مزود الإنترنت.</div>
+            <div class="list" id="services"></div>
+            <button class="btn" id="shareReport">مشاركة تقرير الأعطال</button>
+          </section>
 
-                function formatVal(mbps) {
-                  return state.unit === 'mbs' ? (mbps / 8).toFixed(2) : mbps.toFixed(2);
-                }
-                function unitLabel() {
-                  return state.unit === 'mbs' ? 'MB/s' : 'Mbps';
-                }
+          <section id="video" class="view">
+            <b>محاكاة بث الفيديو</b>
+            <div class="glass center"><div class="mid" id="vStatus" style="direction:rtl">جاهز للفحص</div><div class="muted">ينزّل مقاطع بحجم مقاطع البث الفعلية. يستهلك حتى 35 ميغابايت تقريباً.</div></div>
+            <button class="btn primary" id="vStart">بدء اختبار الفيديو</button>
+            <div class="grid2">
+              <div class="glass"><span class="muted">أعلى دقة مستقرة</span><span class="mid" id="vRes">--</span></div>
+              <div class="glass"><span class="muted">زمن بدء التشغيل</span><span class="mid" id="vDelay">--</span></div>
+              <div class="glass"><span class="muted">مرات التقطيع</span><span class="mid" id="vStalls">--</span></div>
+              <div class="glass"><span class="muted">معدل الجلب</span><span class="mid" id="vRate">--</span></div>
+            </div>
+          </section>
 
-                function refreshUnits() {
-                  document.querySelectorAll('.unit-lbl').forEach(el => el.textContent = unitLabel());
-                  $('btn-unit-toggle').textContent = unitLabel();
-                  document.querySelectorAll('.unit-opt').forEach(btn => {
-                    btn.classList.toggle('active', btn.dataset.unit === state.unit);
-                  });
-                  if (!state.testing && state.result.downloadMbps > 0) {
-                    $('res-download').textContent = formatVal(state.result.downloadMbps);
-                    $('res-upload').textContent = formatVal(state.result.uploadMbps);
-                  }
-                }
+          <section id="history" class="view">
+            <div class="row"><b>سجل الاختبارات</b><span><button class="small" id="export">تصدير CSV</button> <button class="small" id="clear">مسح</button></span></div>
+            <div class="glass grid3" id="stats"></div>
+            <div class="list" id="historyList"></div>
+          </section>
 
-                // Gauge setup
-                const CX = 150, CY = 150, R = 118, START_ANGLE = 135, END_ANGLE = 405;
-                function polarToCartesian(cx, cy, r, angleDeg) {
-                  const rad = (angleDeg * Math.PI) / 180;
-                  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
-                }
-                function describeArc(cx, cy, r, startDeg, endDeg) {
-                  const start = polarToCartesian(cx, cy, r, startDeg);
-                  const end = polarToCartesian(cx, cy, r, endDeg);
-                  const largeArc = endDeg - startDeg <= 180 ? '0' : '1';
-                  return `M ${start.x} ${start.y} A ${r} ${r} 0 ${largeArc} 1 ${end.x} ${end.y}`;
-                }
-                const gaugeTrack = $('gauge-track');
-                const gaugeArc = $('gauge-arc');
-                const gaugeTip = $('gauge-tip');
-                const fullArcPath = describeArc(CX, CY, R, START_ANGLE, END_ANGLE);
-                gaugeTrack.setAttribute('d', fullArcPath);
-                gaugeArc.setAttribute('d', fullArcPath);
-                const totalArcLen = gaugeArc.getTotalLength();
-                gaugeArc.style.strokeDasharray = `${totalArcLen}`;
-                gaugeArc.style.strokeDashoffset = `${totalArcLen}`;
+          <section id="settings" class="view">
+            <b>الإعدادات</b>
+            <div class="glass">
+              <span class="muted">وحدة القياس</span>
+              <div class="seg" data-key="unit"><button data-v="mbps">Mbps</button><button data-v="mbs">MB/s</button></div>
+              <span class="muted">مدة كل اتجاه (ثوانٍ)</span>
+              <div class="seg" data-key="duration"><button data-v="5">5</button><button data-v="10">10</button><button data-v="15">15</button></div>
+              <span class="muted">حد استهلاك البيانات لكل اتجاه (MB)</span>
+              <div class="seg" data-key="cap"><button data-v="25">25</button><button data-v="100">100</button><button data-v="300">300</button></div>
+              <span class="muted">خادم LibreSpeed مخصص (اختياري، https)</span>
+              <input type="url" id="custom" placeholder="https://example.com/backend">
+              <div class="muted">اتركه فارغاً لاستخدام Cloudflare. لمعرفة المزود يُرسَل عنوان IP إلى ipwho.is.</div>
+            </div>
+            <div class="glass muted">نت تست 3.0 — تطوير <b>أبو البراء</b></div>
+          </section>
+          </div>
 
-                function updateGauge(valueMbps, maxScale = 200) {
-                  const ratio = Math.max(0, Math.min(1, valueMbps / maxScale));
-                  gaugeArc.style.strokeDashoffset = `${totalArcLen * (1 - ratio)}`;
-                  const tipAngle = START_ANGLE + (END_ANGLE - START_ANGLE) * ratio;
-                  const tipPos = polarToCartesian(CX, CY, R, tipAngle);
-                  gaugeTip.setAttribute('cx', tipPos.x);
-                  gaugeTip.setAttribute('cy', tipPos.y);
-                  gaugeTip.setAttribute('opacity', ratio > 0.01 ? '1' : '0');
-                }
+          <nav>
+            <button class="on" data-go="speed"><b>◔</b>السرعة</button>
+            <button data-go="map"><b>🌍</b>الاستجابة</button>
+            <button data-go="outages"><b>⚠</b>الأعطال</button>
+            <button data-go="video"><b>▶</b>الفيديو</button>
+          </nav>
+          <div class="toast" id="toast" hidden></div>
 
-                function renderChart() {
-                  const svg = $('run-chart-svg');
-                  const pts = state.chartPoints;
-                  if (!pts.length) { svg.innerHTML = ''; return; }
-                  const w = 420, h = 96, maxVal = Math.max(10, ...pts, 1);
-                  const stepX = pts.length > 1 ? w / (pts.length - 1) : w;
-                  const coords = pts.map((v, idx) => `${(idx * stepX).toFixed(1)},${(h - 8 - (v / maxVal) * (h - 20)).toFixed(1)}`);
-                  svg.innerHTML = `<polygon fill="rgba(20,201,235,0.16)" points="0,${h} ${coords.join(' ')} ${w},${h}"/><polyline fill="none" stroke="#14c9eb" stroke-width="2.6" points="${coords.join(' ')}"/>`;
-                }
+          <script>
+          'use strict';
+          const $ = id => document.getElementById(id);
+          const CF = 'https://speed.cloudflare.com';
+          const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+          const sleep = ms => new Promise(r => setTimeout(r, ms));
+          const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+          const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
-                function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+          const settings = Object.assign({unit:'mbps', duration:10, cap:100, custom:''}, load('nt_settings', {}));
+          let history = load('nt_history', []);
+          if (!Array.isArray(history)) history = [];
+          history = history.filter(h => h && Number.isFinite(h.dl) && Number.isFinite(h.ul));
+          let info = {isp:'مزود غير معروف', place:'', ip:'', colo:'', lat:null, lon:null};
+          let run = null;      // AbortController of the active speed test
+          let last = null;     // last completed result
 
-                // Navigation
-                function switchTab(tabId) {
-                  document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
-                  const target = $(tabId);
-                  if (target) target.classList.add('active');
+          const fmt = m => (settings.unit === 'mbs' ? m / 8 : m).toFixed(2);
+          const unit = () => settings.unit === 'mbs' ? 'MB/s' : 'Mbps';
+          const server = () => {
+            const base = settings.custom.replace(/\/+$/, '');
+            return base ? {
+              name: 'LibreSpeed',
+              ping: () => `${base}/empty.php?r=${Math.random()}`,
+              down: () => `${base}/garbage.php?ckSize=10&r=${Math.random()}`,
+              up: () => `${base}/empty.php?r=${Math.random()}`
+            } : {
+              name: 'Cloudflare',
+              ping: () => `${CF}/__down?bytes=0&r=${Math.random()}`,
+              down: size => `${CF}/__down?bytes=${size}&r=${Math.random()}`,
+              up: () => `${CF}/__up?r=${Math.random()}`
+            };
+          };
 
-                  document.querySelectorAll('.nav-item').forEach(btn => {
-                    btn.classList.toggle('active', btn.dataset.tab === tabId);
-                  });
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }
+          function toast(text) {
+            $('toast').textContent = text; $('toast').hidden = false;
+            clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').hidden = true, 3500);
+          }
+          function share(text) {
+            if (window.NetTestNative) window.NetTestNative.postMessage(text);
+            else if (navigator.share) navigator.share({text}).catch(() => {});
+            else toast('المشاركة غير متاحة');
+          }
 
-                document.querySelectorAll('.nav-item').forEach(btn => {
-                  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-                });
+          // fetch with a timeout, linked to an optional parent abort signal
+          async function timedFetch(url, opts = {}, ms = 5000, parent) {
+            const c = new AbortController();
+            const abort = () => c.abort();
+            if (parent) { if (parent.aborted) abort(); parent.addEventListener('abort', abort); }
+            const t = setTimeout(abort, ms);
+            try { return await fetch(url, Object.assign({cache:'no-store', signal:c.signal}, opts)); }
+            finally { clearTimeout(t); parent?.removeEventListener('abort', abort); }
+          }
+          async function rtt(url, signal, opts) {
+            const t = performance.now();
+            const r = await timedFetch(url, opts, 4000, signal);
+            if (r.type !== 'opaque') { if (!r.ok) throw httpError(r.status); await r.arrayBuffer(); }
+            return performance.now() - t;
+          }
+          const median = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m-1] + s[m]) / 2; };
+          const jitterOf = a => a.length < 2 ? 0 : a.slice(1).reduce((s, v, i) => s + Math.abs(v - a[i]), 0) / (a.length - 1);
+          const httpError = s => new Error(s === 429 ? 'الخادم رفض الطلب لكثرة الاختبارات. انتظر قليلاً ثم أعد المحاولة.' : 'خطأ من الخادم: ' + s);
 
-                // Drawer
-                $('btn-menu').addEventListener('click', () => $('drawer-overlay').classList.add('open'));
-                $('btn-close-drawer').addEventListener('click', () => $('drawer-overlay').classList.remove('open'));
-                $('drawer-backdrop').addEventListener('click', () => $('drawer-overlay').classList.remove('open'));
-                document.querySelectorAll('.drawer-item').forEach(btn => {
-                  btn.addEventListener('click', () => {
-                    $('drawer-overlay').classList.remove('open');
-                    switchTab(btn.dataset.goto);
-                  });
-                });
-                $('btn-top-history').addEventListener('click', () => switchTab('view-history'));
+          /* ---------- speed test ---------- */
+          async function downloadWorker(srv, ctx) {
+            let size = 1e6;
+            while (!ctx.signal.aborted) {
+              const r = await fetch(srv.down(size), {cache:'no-store', signal:ctx.signal});
+              if (!r.ok) throw httpError(r.status);
+              const reader = r.body.getReader();
+              for (;;) {
+                const {done, value} = await reader.read();
+                if (done) break;
+                ctx.add(value.byteLength);
+              }
+              size = Math.min(10e6, size * 2);
+            }
+          }
+          function uploadOnce(url, body, ctx) {
+            return new Promise((resolve, reject) => {
+              const x = new XMLHttpRequest();
+              let sent = 0;
+              const abort = () => x.abort();
+              const done = () => ctx.signal.removeEventListener('abort', abort);
+              x.upload.onprogress = e => { ctx.add(e.loaded - sent); sent = e.loaded; };
+              x.onload = () => { done(); if (x.status >= 200 && x.status < 300) { ctx.add(body.size - sent); resolve(); } else reject(httpError(x.status)); };
+              x.onerror = () => { done(); reject(new Error('فشل الرفع')); };
+              x.onabort = () => { done(); resolve(); };
+              ctx.signal.addEventListener('abort', abort);
+              x.open('POST', url);
+              x.send(body);
+            });
+          }
+          async function uploadWorker(srv, ctx) {
+            let size = 256 * 1024;
+            while (!ctx.signal.aborted) {
+              const t = performance.now();
+              await uploadOnce(srv.up(), new Blob([new Uint8Array(size)]), ctx);
+              const took = performance.now() - t;
+              if (took < 600) size = Math.min(4 * 1024 * 1024, size * 2);
+            }
+          }
 
-                // Start Speed Test
-                async function startTest() {
-                  if (state.testing) return;
-                  state.testing = true;
-                  state.chartPoints = [];
-                  $('speed-idle').style.display = 'none';
-                  $('speed-result').classList.remove('active');
-                  $('speed-running').classList.add('active');
+          async function transfer(kind, srv, signal, base) {
+            const phase = new AbortController();
+            const stop = () => phase.abort();
+            signal.addEventListener('abort', stop);
+            const duration = settings.duration * 1000, cap = settings.cap * 1e6, t0 = performance.now();
+            let total = 0, warmBytes = null, warmTime = null, failure = null;
+            const marks = [[t0, 0]], pings = [], points = [];
+            const ctx = { signal: phase.signal, add: n => { total += n; if (total >= cap) phase.abort(); } };
+            const worker = kind === 'dl' ? downloadWorker : uploadWorker;
+            let alive = kind === 'dl' ? 4 : 3;
+            const workers = Array.from({length: alive}, () => worker(srv, ctx)
+              .catch(e => { if (!phase.signal.aborted) failure = e; })
+              .finally(() => { if (--alive === 0) phase.abort(); }));
+            const pinger = (async () => {           // latency under load
+              while (!phase.signal.aborted) {
+                try { pings.push(await rtt(srv.ping(), phase.signal)); } catch {}
+                await sleep(600);
+              }
+            })();
+            while (!phase.signal.aborted && performance.now() - t0 < duration) {
+              await sleep(200);
+              const now = performance.now();
+              marks.push([now, total]);
+              while (marks.length > 2 && now - marks[1][0] > 1000) marks.shift();
+              const live = (total - marks[0][1]) * 8 / ((now - marks[0][0]) / 1000) / 1e6;
+              if (warmBytes === null && now - t0 > Math.min(1500, duration / 4)) { warmBytes = total; warmTime = now; }
+              points.push(live);
+              const progress = Math.min(1, Math.max((now - t0) / duration, total / cap));
+              $(kind === 'dl' ? 'runDl' : 'runUl').textContent = fmt(live);
+              $('live').textContent = fmt(live);
+              $('arc').style.strokeDashoffset = 100 - Math.min(100, Math.log10(1 + live) / Math.log10(1001) * 100);
+              $('used').textContent = ((base + total) / 1e6).toFixed(1) + ' MB';
+              $('bar').style.width = (kind === 'dl' ? 0 : 50) + progress * 50 + '%';
+              drawLine($('chart'), points, kind === 'dl' ? '#14c9eb' : '#a855f7');
+            }
+            const end = performance.now();
+            phase.abort();
+            signal.removeEventListener('abort', stop);
+            await Promise.all([...workers, pinger]);
+            if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+            if (total === 0) throw failure || new Error('لم تصل أي بيانات من الخادم');
+            // average after warm-up; short (data-capped) runs use the whole window
+            const useWarm = warmTime !== null && end - warmTime > 1000 && total > warmBytes;
+            const mbps = useWarm ? (total - warmBytes) * 8 / ((end - warmTime) / 1000) / 1e6 : total * 8 / ((end - t0) / 1000) / 1e6;
+            $(kind === 'dl' ? 'runDl' : 'runUl').textContent = fmt(mbps);
+            return {mbps, bytes: total, ping: pings.length ? Math.round(median(pings)) : null};
+          }
 
-                  $('run-dl-val').textContent = '0.00';
-                  $('run-ul-val').textContent = '0.00';
-                  $('run-bytes').textContent = '0.0 MB';
-                  $('run-pct').textContent = '0%';
-                  $('run-overall-bar').style.width = '0%';
-                  $('gauge-main-num').textContent = '0.0';
-                  updateGauge(0, 200);
+          function screen(name) { for (const id of ['idle', 'running', 'result']) $(id).hidden = id !== name; }
 
-                  // Ping phase
-                  $('phase-text').textContent = 'قياس البينج الخامل والتوتر...';
-                  await sleep(500);
-                  const ping = Math.round(12 + Math.random() * 18);
-                  const jitter = Math.round(2 + Math.random() * 6);
-                  state.result.pingIdle = ping;
-                  state.result.jitter = jitter;
-                  $('run-ping-idle').textContent = ping;
-                  $('run-jitter').textContent = jitter;
+          async function startTest() {
+            if (run) return;
+            const ctrl = run = new AbortController(), srv = server();
+            stopMonitor();
+            screen('running');
+            for (const id of ['runDl', 'runUl', 'runPing', 'runJit']) $(id).textContent = '--';
+            $('live').textContent = '0.00'; $('bar').style.width = '0'; $('used').textContent = '0 MB';
+            $('arc').style.strokeDashoffset = 100;
+            try {
+              $('phase').textContent = 'قياس البينج…';
+              const samples = [];
+              await rtt(srv.ping(), ctrl.signal);      // warm up the connection
+              for (let i = 0; i < 10; i++) samples.push(await rtt(srv.ping(), ctrl.signal));
+              const ping = Math.round(median(samples)), jitter = Math.round(jitterOf(samples));
+              $('runPing').textContent = ping; $('runJit').textContent = jitter;
+              $('phase').textContent = 'اختبار التنزيل…';
+              const dl = await transfer('dl', srv, ctrl.signal, 0);
+              $('phase').textContent = 'اختبار الرفع…';
+              const ul = await transfer('ul', srv, ctrl.signal, dl.bytes);
+              last = { at: Date.now(), dl: dl.mbps, ul: ul.mbps, ping, jitter, pingDl: dl.ping, pingUl: ul.ping,
+                       mb: (dl.bytes + ul.bytes) / 1e6, server: srv.name + (srv.name === 'Cloudflare' && info.colo ? ' ' + info.colo : ''), isp: info.isp };
+              history.unshift(last); history = history.slice(0, 50); save('nt_history', history);
+              showResult(); renderHistory(); screen('result');
+            } catch (e) {
+              if (!ctrl.signal.aborted) toast(e.name === 'AbortError' || e.name === 'TypeError' ? 'تعذر الاتصال بخادم القياس. تحقق من الإنترنت.' : e.message);
+              screen('idle');
+            } finally { ctrl.abort(); run = null; }
+          }
 
-                  const steps = 32;
-                  const stepMs = (state.duration * 1000) / steps;
-                  const baseDl = 48 + Math.random() * 45;
-                  let totalBytes = 0;
+          function showResult() {
+            if (!last) return;
+            const r = last, show = v => v == null ? '--' : v;
+            $('resDl').textContent = fmt(r.dl); $('resUl').textContent = fmt(r.ul);
+            $('resPing').textContent = r.ping; $('resJit').textContent = r.jitter;
+            $('resPingDl').textContent = show(r.pingDl); $('resPingUl').textContent = show(r.pingUl);
+            const uses = [['تصفح', r.dl >= 5, r.dl >= 1.5], ['بث 4K', r.dl >= 25, r.dl >= 15], ['ألعاب', r.ping <= 50 && r.jitter <= 15, r.ping <= 100], ['مكالمات', r.ul >= 3 && r.dl >= 3 && r.ping <= 150, r.ul >= 1]];
+            $('uses').innerHTML = uses.map(([n, good, fair]) => `<div><span class="muted">${n}</span><b class="${good ? 'ok' : fair ? 'warn' : 'bad'}">${good ? 'ممتاز' : fair ? 'مقبول' : 'ضعيف'}</b></div>`).join('');
+            $('resMeta').textContent = `${r.isp} · ${r.server} · استُهلك ${r.mb.toFixed(1)} MB`;
+          }
 
-                  // Download phase
-                  $('phase-text').textContent = 'اختبار سرعة التنزيل...';
-                  $('run-dl-card').style.borderColor = 'rgba(45,212,191,0.55)';
-                  $('run-ul-card').style.borderColor = 'rgba(255,255,255,0.16)';
-                  gaugeArc.setAttribute('stroke', 'url(#gradDl)');
+          /* ---------- charts & map ---------- */
+          function drawLine(cv, data, color) {
+            const g = cv.getContext('2d'), w = cv.width, h = cv.height, max = Math.max(1, ...data);
+            g.clearRect(0, 0, w, h); g.strokeStyle = color; g.lineWidth = 4; g.beginPath();
+            data.forEach((v, i) => { const x = i * w / Math.max(1, data.length - 1), y = h - 6 - v / max * (h - 16); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+            g.stroke();
+          }
+          const regions = [
+            ['البحرين','me-south-1',26.1,50.6], ['الإمارات','me-central-1',25.2,55.3], ['فرانكفورت','eu-central-1',50.1,8.7],
+            ['لندن','eu-west-2',51.5,-0.1], ['مومباي','ap-south-1',19.1,72.9], ['سنغافورة','ap-southeast-1',1.35,103.8], ['فرجينيا','us-east-1',38.9,-77.4]
+          ].map(([name, id, lat, lon]) => ({name, id, lat, lon, ms:undefined}));
+          function drawWorld() {
+            const cv = $('world'), g = cv.getContext('2d');
+            const x = lon => (lon + 95) / 215 * cv.width, y = lat => (65 - lat) / 75 * cv.height;
+            g.clearRect(0, 0, cv.width, cv.height);
+            g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1;
+            for (let i = 0; i <= cv.width; i += 50) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, cv.height); g.stroke(); }
+            for (let i = 0; i <= cv.height; i += 50) { g.beginPath(); g.moveTo(0, i); g.lineTo(cv.width, i); g.stroke(); }
+            g.font = '18px sans-serif'; g.textAlign = 'center';
+            const dot = (lat, lon, color, label) => { g.fillStyle = color; g.beginPath(); g.arc(x(lon), y(lat), 8, 0, 7); g.fill(); g.fillStyle = '#e2e8f0'; g.fillText(label, x(lon), y(lat) - 13); };
+            const color = ms => ms === undefined ? '#64748b' : ms === null ? '#fb7185' : ms < 100 ? '#34d399' : ms < 250 ? '#facc15' : '#fb7185';
+            for (const r of regions) {
+              if (info.lat != null && r.ms != null) { g.strokeStyle = 'rgba(20,201,235,.35)'; g.beginPath(); g.moveTo(x(info.lon), y(info.lat)); g.lineTo(x(r.lon), y(r.lat)); g.stroke(); }
+              dot(r.lat, r.lon, color(r.ms), r.name);
+            }
+            if (info.lat != null) dot(info.lat, info.lon, '#14c9eb', 'أنت');
+          }
+          function renderRegions() {
+            const sorted = [...regions].sort((a, b) => (a.ms ?? 1e9) - (b.ms ?? 1e9));
+            $('regions').innerHTML = sorted.map(r => `<div class="item"><span>${r.name}</span><span>${r.ms === undefined ? '--' : r.ms === null ? '<span class="bad">تعذر الوصول</span>' : r.ms + ' ms'}</span></div>`).join('');
+            drawWorld();
+          }
+          async function probeRegions() {
+            $('probeRegions').disabled = true;
+            await Promise.all(regions.map(async r => {
+              const url = () => `https://dynamodb.${r.id}.amazonaws.com/ping?r=${Math.random()}`;
+              try {
+                await rtt(url(), null, {mode:'no-cors'});
+                const a = [];
+                for (let i = 0; i < 3; i++) a.push(await rtt(url(), null, {mode:'no-cors'}));
+                r.ms = Math.round(median(a));
+              } catch { r.ms = null; }
+              renderRegions();
+            }));
+            $('probeRegions').disabled = false;
+          }
 
-                  for (let i = 0; i < steps && state.testing; i++) {
-                    await sleep(stepMs);
-                    const cur = baseDl + Math.sin(i / 4) * 4.5 + (Math.random() - 0.5) * 4;
-                    totalBytes += (cur * 1e6 * (stepMs / 1000)) / 8;
-                    state.chartPoints.push(cur);
-                    if (state.chartPoints.length > 34) state.chartPoints.shift();
+          let monitor = null;
+          function stopMonitor() { monitor?.abort(); monitor = null; $('monitorBtn').textContent = 'تشغيل'; }
+          async function toggleMonitor() {
+            if (monitor) return stopMonitor();
+            const c = monitor = new AbortController(), data = [];
+            let sent = 0, lost = 0;
+            $('monitorBtn').textContent = 'إيقاف';
+            while (!c.signal.aborted) {
+              try { data.push(await rtt(server().ping(), c.signal)); }
+              catch { if (c.signal.aborted) break; lost++; data.push(0); }
+              sent++;
+              if (data.length > 60) data.shift();
+              const good = data.filter(v => v > 0);
+              drawLine($('monitor'), data, '#34d399');
+              $('monitorStats').textContent = `الحالي ${Math.round(data.at(-1))} ms · الوسيط ${Math.round(median(good))} ms · التوتر ${Math.round(jitterOf(good))} ms · طلبات فاشلة ${lost}/${sent}`;
+              await sleep(1000);
+            }
+          }
 
-                    const pct = Math.min(50, ((i + 1) / steps) * 50);
-                    $('run-dl-val').textContent = formatVal(cur);
-                    $('gauge-main-num').textContent = formatVal(cur);
-                    $('run-bytes').textContent = (totalBytes / 1e6).toFixed(1) + ' MB';
-                    $('run-pct').textContent = Math.round(pct) + '%';
-                    $('run-overall-bar').style.width = pct + '%';
-                    $('timer-badge').textContent = Math.max(0, state.duration - (i + 1) * (state.duration / steps)).toFixed(1) + ' ث';
-                    updateGauge(cur, 200);
-                    renderChart();
-                  }
-                  state.result.downloadMbps = baseDl;
-                  state.result.pingDl = ping + 6;
-                  $('run-ping-dl').textContent = state.result.pingDl;
+          /* ---------- services ---------- */
+          const services = [
+            ['واتساب','https://web.whatsapp.com'], ['فيسبوك','https://www.facebook.com'], ['إنستغرام','https://www.instagram.com'], ['يوتيوب','https://www.youtube.com'],
+            ['تيك توك','https://www.tiktok.com'], ['تيليجرام','https://web.telegram.org'], ['جوجل','https://www.google.com'], ['إكس','https://x.com']
+          ].map(([name, url]) => ({name, url, state:'لم يُفحص', cls:''}));
+          function renderServices() {
+            $('services').innerHTML = services.map(s => `<div class="item"><span>${s.name}</span><span class="${s.cls}">${s.state}</span></div>`).join('');
+          }
+          async function probeServices() {
+            $('probeServices').disabled = true;
+            await Promise.all(services.map(async s => {
+              s.state = 'جارٍ الفحص…'; s.cls = ''; renderServices();
+              try {
+                const ms = Math.round(await rtt(`${s.url}/favicon.ico?r=${Math.random()}`, null, {mode:'no-cors'}));
+                s.state = `${ms < 1500 ? 'يستجيب' : 'بطيء'} · ${ms} ms`; s.cls = ms < 1500 ? 'ok' : 'warn';
+              } catch { s.state = 'لا يستجيب'; s.cls = 'bad'; }
+              renderServices();
+            }));
+            $('probeServices').disabled = false;
+          }
 
-                  // Upload phase
-                  $('phase-text').textContent = 'اختبار سرعة التحميل...';
-                  $('run-dl-card').style.borderColor = 'rgba(255,255,255,0.16)';
-                  $('run-ul-card').style.borderColor = 'rgba(168,85,247,0.55)';
-                  gaugeArc.setAttribute('stroke', 'url(#gradUl)');
+          /* ---------- video simulation ---------- */
+          const ladder = [['480p', 2.5], ['720p', 5], ['1080p', 8], ['4K', 25]];
+          async function segment(bytes) {
+            const srv = server(), t = performance.now();
+            let got = 0;
+            // LibreSpeed serves fixed 10MB files, so stop reading once the segment is complete
+            const c = new AbortController(), timer = setTimeout(() => c.abort(), 20000);
+            try {
+              const r = await fetch(srv.down(bytes), {cache:'no-store', signal:c.signal});
+              if (!r.ok) throw httpError(r.status);
+              const reader = r.body.getReader();
+              while (got < bytes) { const {done, value} = await reader.read(); if (done) break; got += value.byteLength; }
+              reader.cancel().catch(() => {});
+              return {seconds: (performance.now() - t) / 1000, bytes: got};
+            } finally { clearTimeout(timer); }
+          }
+          async function videoTest() {
+            $('vStart').disabled = true;
+            for (const id of ['vRes', 'vDelay', 'vStalls', 'vRate']) $(id).textContent = '--';
+            try {
+              $('vStatus').textContent = 'تحميل المقدمة…';
+              const first = await segment(625000);             // 2 s of 2.5 Mbps
+              const rate = first.bytes * 8 / first.seconds / 1e6;
+              $('vDelay').textContent = Math.round(first.seconds * 1000) + ' ms';
+              let i = 0;
+              ladder.forEach(([, mbps], k) => { if (rate >= mbps) i = k; });
+              let buffer = 2, stalls = 0, bytes = 0, secs = 0;
+              for (let n = 1; n <= 5; n++) {
+                $('vStatus').textContent = `تشغيل ${ladder[i][0]} — المقطع ${n}/5`;
+                const s = await segment(ladder[i][1] * 1e6 * 2 / 8);
+                bytes += s.bytes; secs += s.seconds;
+                if (s.seconds > buffer) { stalls++; buffer = 2; if (i > 0) i--; }
+                else buffer = Math.min(10, buffer - s.seconds + 2);
+              }
+              const avg = bytes * 8 / secs / 1e6;
+              $('vRate').textContent = fmt(avg) + ' ' + unit();
+              $('vStalls').textContent = stalls;
+              let best = -1;
+              ladder.forEach(([, mbps], k) => { if (avg >= mbps * 1.2) best = k; });
+              $('vRes').textContent = best < 0 ? 'أقل من 480p' : ladder[best][0];
+              $('vStatus').textContent = 'اكتمل الفحص';
+            } catch { $('vStatus').textContent = 'تعذر إكمال الفحص'; }
+            $('vStart').disabled = false;
+          }
 
-                  const baseUl = baseDl * (0.48 + Math.random() * 0.14);
-                  for (let i = 0; i < steps && state.testing; i++) {
-                    await sleep(stepMs);
-                    const cur = baseUl + Math.cos(i / 5) * 3 + (Math.random() - 0.5) * 3;
-                    state.chartPoints.push(cur);
-                    if (state.chartPoints.length > 34) state.chartPoints.shift();
+          /* ---------- history ---------- */
+          function renderHistory() {
+            const n = history.length, avg = k => n ? history.reduce((s, h) => s + h[k], 0) / n : 0;
+            $('stats').innerHTML = [['متوسط التنزيل', fmt(avg('dl'))], ['أفضل تنزيل', fmt(Math.max(0, ...history.map(h => h.dl)))], ['متوسط الرفع', fmt(avg('ul'))]]
+              .map(([a, b]) => `<div><span class="muted">${a}</span><span class="mid">${b}</span></div>`).join('');
+            $('historyList').innerHTML = n ? history.map(h => `<div class="glass">
+              <div class="row muted"><span>${esc(new Date(h.at).toLocaleString('ar'))}</span><span>${esc(h.server)}</span></div>
+              <div class="grid3"><div><span class="muted">تنزيل</span><span class="mid">${fmt(h.dl)}</span></div><div><span class="muted">رفع</span><span class="mid">${fmt(h.ul)}</span></div><div><span class="muted">بينج</span><span class="mid">${Number(h.ping)} ms</span></div></div>
+              <div class="muted">${esc(h.isp)}</div></div>`).join('') : '<div class="glass muted center">لا توجد نتائج بعد</div>';
+          }
 
-                    const pct = Math.min(100, 50 + ((i + 1) / steps) * 50);
-                    $('run-ul-val').textContent = formatVal(cur);
-                    $('gauge-main-num').textContent = formatVal(cur);
-                    $('run-pct').textContent = Math.round(pct) + '%';
-                    $('run-overall-bar').style.width = pct + '%';
-                    $('timer-badge').textContent = Math.max(0, state.duration - (i + 1) * (state.duration / steps)).toFixed(1) + ' ث';
-                    updateGauge(cur, 200);
-                    renderChart();
-                  }
-                  state.result.uploadMbps = baseUl;
-                  state.result.pingUl = ping + 11;
-                  $('run-ping-ul').textContent = state.result.pingUl;
+          /* ---------- network info ---------- */
+          async function loadInfo() {
+            $('isp').textContent = 'جارٍ معرفة المزود…'; $('netDetails').textContent = '';
+            info = {isp:'مزود غير معروف', place:'', ip:'', colo:'', lat:null, lon:null};
+            await Promise.all([
+              (async () => { try {
+                const d = await (await timedFetch('https://ipwho.is/', {}, 6000)).json();
+                if (d.success === false) return;
+                Object.assign(info, {isp: d.connection?.isp || info.isp, ip: d.ip || '', place: [d.city, d.country].filter(Boolean).join('، '), lat: d.latitude ?? null, lon: d.longitude ?? null});
+              } catch {} })(),
+              (async () => { try {
+                const t = await (await timedFetch(CF + '/cdn-cgi/trace', {}, 6000)).text();
+                info.colo = /colo=(\w+)/.exec(t)?.[1] || '';
+              } catch {} })()
+            ]);
+            $('isp').textContent = info.isp;
+            const device = /Android [\d.]+; ([^;)]+?)(?: Build|\)|;)/.exec(navigator.userAgent)?.[1];
+            const type = {wifi:'Wi-Fi', cellular:'بيانات الجوال', ethernet:'سلكي'}[navigator.connection?.type];
+            $('netDetails').textContent = [info.ip, info.place, type, device && device !== 'K' ? device : '', info.colo && 'Cloudflare ' + info.colo].filter(Boolean).join(' · ');
+            drawWorld();
+          }
 
-                  state.testing = false;
-                  showResult();
-                }
+          /* ---------- navigation & settings ---------- */
+          let current = 'speed';
+          function go(id) {
+            current = id;
+            if (id !== 'map') stopMonitor();
+            document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === id));
+            document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.go === id));
+            scrollTo(0, 0);
+          }
+          // Called by the Android back button. Returns false when the app should close.
+          window.handleBack = () => { if (current === 'speed' && $('result').hidden) return false; if (current === 'speed') screen('idle'); else go('speed'); return true; };
 
-                function showResult() {
-                  $('speed-running').classList.remove('active');
-                  $('speed-result').classList.add('active');
-                  $('res-download').textContent = formatVal(state.result.downloadMbps);
-                  $('res-upload').textContent = formatVal(state.result.uploadMbps);
-                  $('res-ping-idle').textContent = state.result.pingIdle;
-                  $('res-ping-dl').textContent = state.result.pingDl;
-                  $('res-ping-ul').textContent = state.result.pingUl;
-                  $('res-jitter').textContent = state.result.jitter;
+          function applySettings() {
+            save('nt_settings', settings);
+            document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', String(settings[b.parentElement.dataset.key]) === b.dataset.v));
+            document.querySelectorAll('.unit').forEach(e => e.textContent = unit());
+            $('unitBtn').textContent = unit();
+            $('hint').textContent = `${settings.duration} ثوانٍ لكل اتجاه · حتى ${settings.cap} MB لكل اتجاه`;
+            $('custom').value = settings.custom;
+            showResult(); renderHistory();
+          }
+          function online() {
+            $('online').textContent = navigator.onLine ? '● متصل' : '● غير متصل';
+            $('online').className = 'small ' + (navigator.onLine ? 'ok' : 'bad');
+          }
 
-                  renderActivities();
-                  saveHistory();
-                }
+          document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+          document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+            const k = b.parentElement.dataset.key;
+            settings[k] = k === 'unit' ? b.dataset.v : Number(b.dataset.v);
+            applySettings();
+          });
+          $('custom').onchange = e => {
+            const v = e.target.value.trim();
+            if (v && !/^https:\/\/\S+$/.test(v)) { toast('الرابط يجب أن يبدأ بـ https://'); e.target.value = settings.custom; return; }
+            settings.custom = v; applySettings();
+          };
+          $('unitBtn').onclick = () => { settings.unit = settings.unit === 'mbps' ? 'mbs' : 'mbps'; applySettings(); };
+          $('start').onclick = startTest;
+          $('stop').onclick = () => run?.abort();
+          $('again').onclick = () => { screen('idle'); startTest(); };
+          $('share').onclick = () => last && share(`نتيجة نت تست\nتنزيل: ${fmt(last.dl)} ${unit()}\nرفع: ${fmt(last.ul)} ${unit()}\nبينج: ${last.ping} ms · توتر: ${last.jitter} ms\nالمزود: ${last.isp}`);
+          $('refreshInfo').onclick = loadInfo;
+          $('probeRegions').onclick = probeRegions;
+          $('monitorBtn').onclick = toggleMonitor;
+          $('probeServices').onclick = probeServices;
+          $('shareReport').onclick = () => share(`تقرير الوصول — نت تست\nالمزود: ${info.isp}\n` + services.map(s => `${s.name}: ${s.state}`).join('\n'));
+          $('vStart').onclick = videoTest;
+          $('export').onclick = () => {
+            if (!history.length) return toast('السجل فارغ');
+            const q = v => `"${String(v).replace(/"/g, '""')}"`;
+            share('date,download_mbps,upload_mbps,ping_ms,jitter_ms,server,isp\n' + history.map(h => [new Date(h.at).toISOString(), h.dl.toFixed(2), h.ul.toFixed(2), h.ping, h.jitter, q(h.server), q(h.isp)].join(',')).join('\n'));
+          };
+          $('clear').onclick = () => {           // two taps to confirm
+            if ($('clear').dataset.arm) { history = []; save('nt_history', history); renderHistory(); delete $('clear').dataset.arm; $('clear').textContent = 'مسح'; return; }
+            $('clear').dataset.arm = '1'; $('clear').textContent = 'تأكيد المسح؟';
+            setTimeout(() => { delete $('clear').dataset.arm; $('clear').textContent = 'مسح'; }, 3000);
+          };
+          addEventListener('online', () => { online(); loadInfo(); });
+          addEventListener('offline', online);
+          document.addEventListener('visibilitychange', () => { if (document.hidden) { run?.abort(); stopMonitor(); } });
 
-                function renderActivities() {
-                  const dl = state.result.downloadMbps;
-                  const ul = state.result.uploadMbps;
-                  const ping = state.result.pingIdle;
-
-                  const items = [
-                    { icon: '🌐', title: 'تصفح', ok: dl >= 10 && ping < 90, detail: `تصفح الويب: سرعة تنزيل ${formatVal(dl)} ${unitLabel()} — تجربة سلسة وسريعة.` },
-                    { icon: '🎬', title: '4K بث', ok: dl >= 25, detail: `بث الفيديو: ${dl >= 25 ? 'يدعم جودة 4K HDR بسلاسة تامة.' : 'يدعم جودة 1080p بثبات.'}` },
-                    { icon: '🎮', title: 'ألعاب', ok: ping <= 45, detail: `الألعاب أونلاين: البينج ${ping}ms ${ping <= 45 ? 'ممتاز للاستجابة الفورية.' : 'مقبول.'}` },
-                    { icon: '📹', title: 'مكالمات', ok: ul >= 10, detail: `مكالمات الفيديو: سرعة الرفع ${formatVal(ul)} ${unitLabel()} — ${ul >= 10 ? 'تدعم 1080p' : 'تدعم 720p'}.` }
-                  ];
-
-                  $('res-activities-grid').innerHTML = items.map((it, idx) => `
-                    <button class="act-btn glass" data-idx="${idx}">
-                      <span style="font-size:17px">${it.icon}</span>
-                      <span style="font-size:11px;font-weight:800">${it.title}</span>
-                      <span style="font-size:10px;color:${it.ok ? '#34d399' : '#facc15'}">${it.ok ? 'ممتاز' : 'جيد'}</span>
-                    </button>
-                  `).join('');
-
-                  document.querySelectorAll('.act-btn').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                      const it = items[Number(btn.dataset.idx)];
-                      const box = $('res-activity-detail');
-                      box.textContent = it.detail;
-                      box.classList.add('show');
-                    });
-                  });
-                }
-
-                function saveHistory() {
-                  const entry = {
-                    time: new Date().toLocaleString('ar-EG'),
-                    dl: state.result.downloadMbps,
-                    ul: state.result.uploadMbps,
-                    ping: state.result.pingIdle,
-                    jitter: state.result.jitter,
-                    server: state.selectedServer
-                  };
-                  state.history.unshift(entry);
-                  if (state.history.length > 25) state.history.pop();
-                  try { localStorage.setItem('nettest_history_abualbaraa', JSON.stringify(state.history)); } catch {}
-                }
-
-                function loadHistory() {
-                  try {
-                    const raw = localStorage.getItem('nettest_history_abualbaraa');
-                    if (raw) state.history = JSON.parse(raw);
-                  } catch {}
-                  renderHistory();
-                }
-
-                function renderHistory() {
-                  const list = $('history-list');
-                  if (!state.history.length) {
-                    list.innerHTML = `<div class="glass" style="border-radius:20px;padding:22px;text-align:center;font-size:12px;color:#94a3b8">لا توجد نتائج محفوظة بعد. ابدأ أول اختبار في نت تست.</div>`;
-                    return;
-                  }
-                  list.innerHTML = state.history.map(h => `
-                    <div class="glass" style="border-radius:20px;padding:14px;display:flex;flex-direction:column;gap:10px">
-                      <div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8">
-                        <span>${h.time}</span>
-                        <span style="color:#2dd4bf">${h.server}</span>
-                      </div>
-                      <div style="display:grid;grid-template-columns:repeat(3,1fr);text-align:center;gap:8px">
-                        <div class="glass-pill" style="border-radius:12px;padding:8px">
-                          <div style="font-size:10px;color:#94a3b8">تنزيل</div>
-                          <b style="color:#2dd4bf">${h.dl.toFixed(1)}</b>
-                        </div>
-                        <div class="glass-pill" style="border-radius:12px;padding:8px">
-                          <div style="font-size:10px;color:#94a3b8">تحميل</div>
-                          <b style="color:#a855f7">${h.ul.toFixed(1)}</b>
-                        </div>
-                        <div class="glass-pill" style="border-radius:12px;padding:8px">
-                          <div style="font-size:10px;color:#94a3b8">بينج</div>
-                          <b style="color:#facc15">${h.ping} ms</b>
-                        </div>
-                      </div>
-                    </div>
-                  `).join('');
-                }
-
-                // Map Servers
-                function renderServers() {
-                  $('map-servers-list').innerHTML = servers.map(s => `
-                    <button class="drawer-item" data-server="${s.name}" style="justify-content:space-between">
-                      <span>${s.name}</span>
-                      <span style="color:#2dd4bf;font-size:12px">${s.ping} ms</span>
-                    </button>
-                  `).join('');
-
-                  document.querySelectorAll('[data-server]').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                      state.selectedServer = btn.dataset.server;
-                      $('idle-server-name').textContent = state.selectedServer;
-                    });
-                  });
-                }
-
-                // Downdetector
-                function renderDowndetector() {
-                  $('dd-services-list').innerHTML = ddServices.map((s, idx) => `
-                    <div class="service-row glass">
-                      <div>
-                        <div style="font-size:13px;font-weight:800">${s.name}</div>
-                        <div style="font-size:11px;color:#94a3b8">اضغط للتحقق المباشر</div>
-                      </div>
-                      <span class="service-status ${s.status === 'ok' ? 'st-ok' : 'st-warn'}" id="dd-badge-${idx}">
-                        ${s.text}
-                      </span>
-                    </div>
-                  `).join('');
-                }
-
-                $('btn-probe-outages').addEventListener('click', () => {
-                  $('dd-conn-status').textContent = 'جاري الفحص...';
-                  setTimeout(() => {
-                    $('dd-conn-status').textContent = 'مستقرة (تم الفحص الآن)';
-                    ddServices.forEach((s, idx) => {
-                      const el = $('dd-badge-' + idx);
-                      if (!el) return;
-                      const isOk = Math.random() > 0.2;
-                      el.className = 'service-status ' + (isOk ? 'st-ok' : 'st-warn');
-                      el.textContent = isOk ? 'يعمل بشكل طبيعي' : 'بطء طفيف';
-                    });
-                  }, 900);
-                });
-
-                $('btn-report-outage').addEventListener('click', () => {
-                  alert('شكراً لك! تم تسجيل بلاغ الانقطاع بنجاح — نت تست (المطور: أبو البراء)');
-                });
-
-                // Video Test
-                $('btn-start-video-test').addEventListener('click', async () => {
-                  $('video-status-text').textContent = 'جاري اختبار جودة الفيديو...';
-                  $('vid-max-res').textContent = '...';
-                  await sleep(900);
-                  const dl = state.result.downloadMbps > 0 ? state.result.downloadMbps : (50 + Math.random() * 40);
-                  const res = dl >= 30 ? '4K UHD' : dl >= 15 ? '1080p Full HD' : dl >= 7 ? '720p HD' : '480p';
-                  const buf = Math.round(8 + Math.random() * 14);
-                  const delay = Math.round(180 + Math.random() * 220);
-                  const fps = 60;
-                  const stalls = dl >= 20 ? '0 مرة' : '1 مرة';
-                  $('video-status-text').textContent = 'اكتمل اختبار الفيديو بنجاح';
-                  $('video-buffer-chip').textContent = `التخزين المؤقت: ${buf} ms`;
-                  $('vid-max-res').textContent = res;
-                  $('vid-start-delay').textContent = delay + ' ms';
-                  $('vid-fps').textContent = fps + ' fps';
-                  $('vid-stalls').textContent = stalls;
-                });
-
-                // Info Sheet Click
-                $('btn-isp-sheet').addEventListener('click', () => {
-                  alert('نت تست — المطور: أبو البراء\nالمزود: High Speed For Internet Services\nالخادم المحدد: ' + state.selectedServer);
-                });
-
-                // Buttons
-                $('btn-start').addEventListener('click', startTest);
-                $('btn-stop').addEventListener('click', () => {
-                  state.testing = false;
-                  $('speed-running').classList.remove('active');
-                  $('speed-idle').style.display = 'block';
-                });
-                $('btn-restart-result').addEventListener('click', () => {
-                  $('speed-result').classList.remove('active');
-                  $('speed-idle').style.display = 'block';
-                });
-                $('btn-share-result').addEventListener('click', () => {
-                  const txt = `نتيجة اختبار نت تست (تطوير أبو البراء):\nتنزيل: ${formatVal(state.result.downloadMbps)} ${unitLabel()}\nتحميل: ${formatVal(state.result.uploadMbps)} ${unitLabel()}\nبينج: ${state.result.pingIdle} ms\nتوتر: ${state.result.jitter} ms`;
-                  if (navigator.share) navigator.share({ title: 'نت تست', text: txt }).catch(() => {});
-                  else alert(txt);
-                });
-
-                $('btn-clear-history').addEventListener('click', () => {
-                  state.history = [];
-                  try { localStorage.removeItem('nettest_history_abualbaraa'); } catch {}
-                  renderHistory();
-                });
-
-                $('btn-unit-toggle').addEventListener('click', () => {
-                  state.unit = state.unit === 'mbps' ? 'mbs' : 'mbps';
-                  refreshUnits();
-                });
-                document.querySelectorAll('.unit-opt').forEach(btn => {
-                  btn.addEventListener('click', () => {
-                    state.unit = btn.dataset.unit;
-                    refreshUnits();
-                  });
-                });
-                document.querySelectorAll('.dur-opt').forEach(btn => {
-                  btn.addEventListener('click', () => {
-                    state.duration = Number(btn.dataset.dur);
-                    $('idle-sub-hint').textContent = `تنزيل ${state.duration}ث · تحميل ${state.duration}ث · اختيار خادم تلقائي`;
-                    document.querySelectorAll('.dur-opt').forEach(b => b.classList.toggle('active', b === btn));
-                  });
-                });
-
-                // Device & Network Info
-                const ua = navigator.userAgent || '';
-                const deviceMatch = ua.match(/Android[^;]*;\s*([^)]+)\)/i);
-                $('idle-device-name').textContent = deviceMatch ? deviceMatch[1].trim() : 'TECNO LJ9';
-
-                // Initialize
-                renderServers();
-                renderDowndetector();
-                loadHistory();
-                refreshUnits();
-                updateGauge(0, 200);
-              })();
-            </script>
+          applySettings(); online(); renderRegions(); renderServices(); loadInfo();
+          </script>
           </body>
           </html>
           HTMLEOF
 
-      - name: Get Dependencies
+      - name: Get dependencies
         working-directory: app
-        run: flutter pub get
+        run: |
+          flutter pub get
 
-      - name: Build Release APK
+      - name: Analyze
         working-directory: app
-        run: flutter build apk --release
+        run: |
+          flutter analyze --no-fatal-infos
 
-      - name: Copy APK
-        run: cp app/build/app/outputs/flutter-apk/app-release.apk NetTest-AbuAlBaraa.apk
+      - name: Build release APK
+        working-directory: app
+        run: |
+          flutter build apk --release --build-number=${{ github.run_number }}
+
+      - name: Sign with permanent key (if secrets are set)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-release.apk NetTest-AbuAlBaraa.apk
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No signing key set. This APK cannot update a previously installed build."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD NetTest-AbuAlBaraa.apk
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NetTest-AbuAlBaraa-APK
           path: NetTest-AbuAlBaraa.apk
+          if-no-files-found: error
           retention-days: 30
