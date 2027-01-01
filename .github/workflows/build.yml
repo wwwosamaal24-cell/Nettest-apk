@@ -1,4 +1,4 @@
-name: Build NetTest APK
+name: Build Nabd APK
 
 on:
   push:
@@ -33,14 +33,14 @@ jobs:
       - name: Create Flutter project
         run: |
           flutter create --platforms=android --org com.abualbaraa.nettest --project-name net_test app
-          rm -rf app/test
+          rm -rf app/test app/analysis_options.yaml
           mkdir -p app/assets
 
       - name: Write pubspec.yaml
         run: |
           cat > app/pubspec.yaml << 'EOF'
           name: net_test
-          description: نت تست - قياس سرعة الإنترنت وجودة الاتصال
+          description: نبض النت - قياس سرعة الإنترنت وجودة الاتصال
           publish_to: 'none'
           version: 3.0.0+1
 
@@ -88,7 +88,7 @@ jobs:
             @override
             Widget build(BuildContext context) {
               return MaterialApp(
-                title: 'نت تست',
+                title: 'نبض النت',
                 debugShowCheckedModeBanner: false,
                 theme: ThemeData.dark().copyWith(scaffoldBackgroundColor: _background),
                 home: const HomePage(),
@@ -164,9 +164,9 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
               <application
-                  android:label="نت تست"
+                  android:label="نبض النت"
                   android:name="${applicationName}"
-                  android:icon="@mipmap/ic_launcher">
+                  android:icon="@mipmap/app_icon">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
@@ -188,25 +188,30 @@ jobs:
               </application>
           </manifest>
           EOF
-          mkdir -p app/android/app/src/main/res/drawable app/android/app/src/main/res/values app/android/app/src/main/res/mipmap-anydpi-v26
+          mkdir -p app/android/app/src/main/res/drawable app/android/app/src/main/res/mipmap-anydpi app/android/app/src/main/res/mipmap-anydpi-v26
           cat > app/android/app/src/main/res/drawable/ic_fg.xml << 'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:pathData="M36,70 A25,25 0 1,1 72,70" android:strokeColor="#2DD4BF" android:strokeWidth="7" android:strokeLineCap="round"/>
-              <path android:pathData="M54,54 L66,42" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"/>
-              <path android:pathData="M54,49 a5,5 0 1,0 0.1,0 z" android:fillColor="#14C9EB"/>
+              <path android:pathData="M54,27 a27,27 0 1,1 -0.1,0 z" android:strokeColor="#40FFFFFF" android:strokeWidth="2.5"/>
+              <path android:pathData="M25,56 H39 L46,38 L57,73 L65,47 L70,56 H83" android:strokeColor="#FFFFFF" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+              <path android:pathData="M83,51 a5,5 0 1,1 -0.1,0 z" android:fillColor="#FDE047"/>
           </vector>
           EOF
-          cat > app/android/app/src/main/res/values/ic_colors.xml << 'EOF'
-          <resources>
-              <color name="ic_bg">#0B1228</color>
-          </resources>
+          cat > app/android/app/src/main/res/drawable/ic_bg.xml << 'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:angle="315" android:startColor="#7C3AED" android:centerColor="#2563EB" android:endColor="#06B6D4"/>
+          </shape>
           EOF
-          cat > app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
+          cat > app/android/app/src/main/res/mipmap-anydpi/app_icon.xml << 'EOF'
+          <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:drawable="@drawable/ic_bg"/>
+              <item android:drawable="@drawable/ic_fg"/>
+          </layer-list>
+          EOF
+          cat > app/android/app/src/main/res/mipmap-anydpi-v26/app_icon.xml << 'EOF'
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@color/ic_bg"/>
+              <background android:drawable="@drawable/ic_bg"/>
               <foreground android:drawable="@drawable/ic_fg"/>
           </adaptive-icon>
           EOF
@@ -219,7 +224,7 @@ jobs:
           <head>
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-          <title>نت تست</title>
+          <title>نبض النت</title>
           <style>
           :root{--bg:#05070f;--line:rgba(255,255,255,.14);--cyan:#14c9eb;--teal:#2dd4bf;--green:#34d399;--purple:#a855f7;--yellow:#facc15;--rose:#fb7185;--text:#f8fafc;--muted:#94a3b8}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
@@ -276,7 +281,7 @@ jobs:
           <div class="shell">
           <header>
             <button class="icon" data-go="settings" aria-label="الإعدادات">⚙</button>
-            <div class="title">نت تست<small>بواسطة أبو البراء</small></div>
+            <div class="title">نبض النت<small>بواسطة أبو البراء</small></div>
             <button class="icon" data-go="history" aria-label="السجل">🕒</button>
           </header>
 
@@ -376,7 +381,7 @@ jobs:
               <input type="url" id="custom" placeholder="https://example.com/backend">
               <div class="muted">اتركه فارغاً لاستخدام Cloudflare. لمعرفة المزود يُرسَل عنوان IP إلى ipwho.is.</div>
             </div>
-            <div class="glass muted">نت تست 3.0 — تطوير <b>أبو البراء</b></div>
+            <div class="glass muted">نبض النت 3.0 — تطوير <b>أبو البراء</b></div>
           </section>
           </div>
 
@@ -787,12 +792,12 @@ jobs:
           $('start').onclick = startTest;
           $('stop').onclick = () => run?.abort();
           $('again').onclick = () => { screen('idle'); startTest(); };
-          $('share').onclick = () => last && share(`نتيجة نت تست\nتنزيل: ${fmt(last.dl)} ${unit()}\nرفع: ${fmt(last.ul)} ${unit()}\nبينج: ${last.ping} ms · توتر: ${last.jitter} ms\nالمزود: ${last.isp}`);
+          $('share').onclick = () => last && share(`نتيجة نبض النت\nتنزيل: ${fmt(last.dl)} ${unit()}\nرفع: ${fmt(last.ul)} ${unit()}\nبينج: ${last.ping} ms · توتر: ${last.jitter} ms\nالمزود: ${last.isp}`);
           $('refreshInfo').onclick = loadInfo;
           $('probeRegions').onclick = probeRegions;
           $('monitorBtn').onclick = toggleMonitor;
           $('probeServices').onclick = probeServices;
-          $('shareReport').onclick = () => share(`تقرير الوصول — نت تست\nالمزود: ${info.isp}\n` + services.map(s => `${s.name}: ${s.state}`).join('\n'));
+          $('shareReport').onclick = () => share(`تقرير الوصول — نبض النت\nالمزود: ${info.isp}\n` + services.map(s => `${s.name}: ${s.state}`).join('\n'));
           $('vStart').onclick = videoTest;
           $('export').onclick = () => {
             if (!history.length) return toast('السجل فارغ');
@@ -835,7 +840,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk NetTest-AbuAlBaraa.apk
+          cp app/build/app/outputs/flutter-apk/app-release.apk Nabd-AbuAlBaraa.apk
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "::warning::No signing key set. This APK cannot update a previously installed build."
             exit 0
@@ -843,12 +848,12 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           "$APKSIGNER" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD NetTest-AbuAlBaraa.apk
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD Nabd-AbuAlBaraa.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          name: NetTest-AbuAlBaraa-APK
-          path: NetTest-AbuAlBaraa.apk
+          name: Nabd-AbuAlBaraa-APK
+          path: Nabd-AbuAlBaraa.apk
           if-no-files-found: error
           retention-days: 30
